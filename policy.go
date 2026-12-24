@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -32,8 +33,9 @@ type Policy struct {
 	BlockDynamic bool
 	RulesOnly    bool
 
-	home      string
-	staging   map[string]bool
+	home       string
+	homeExists bool
+	staging    map[string]bool
 	prod      map[string]bool
 	raw       map[string]bool // whitespace-normalized blocked commands
 	argv      map[string]bool // resolved argv of blocked simple commands
@@ -51,13 +53,19 @@ func NewPolicy(home, staging, prod string) *Policy {
 		}
 		return m
 	}
-	return &Policy{home: home, staging: set(staging), prod: set(prod), raw: map[string]bool{}, argv: map[string]bool{}}
+	homeExists := false
+	if home != "" {
+		if _, err := os.Stat(home); err == nil {
+			homeExists = true
+		}
+	}
+	return &Policy{home: home, homeExists: homeExists, staging: set(staging), prod: set(prod), raw: map[string]bool{}, argv: map[string]bool{}}
 }
 
 // Protect denies changes to one of the hook's own files.
 func (p *Policy) Protect(path string) {
 	if abs, err := filepath.Abs(path); err == nil {
-		p.protected = append(p.protected, normPath(abs))
+		p.protected = append(p.protected, normPath(resolveSymlinks(abs)))
 	}
 }
 
@@ -101,8 +109,9 @@ func (p *Policy) Check(cmd, cwd string) Finding {
 	e.script(cmd, input{})
 	f := e.res.best
 	// The blocklist is authoritative, except that an environment-dependent
-	// command explicitly aimed at staging stays at ask.
-	if e.res.listed && !p.RulesOnly && f.Level < Deny && !e.res.staging {
+	// command explicitly aimed at staging stays at ask (unless a separate
+	// non-staging command in the script also matched the blocklist).
+	if e.res.listed && !p.RulesOnly && f.Level < Deny && (!e.res.staging || e.res.listedNonStaging) {
 		return Finding{Deny, "blocklist", "command is in the configured blocklist"}
 	}
 	return f

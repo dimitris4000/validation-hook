@@ -35,29 +35,33 @@ type input struct {
 }
 
 type result struct {
-	best    Finding
-	listed  bool // matched the blocklist
-	staging bool // has a finding that is ask because the target is staging
+	best             Finding
+	listed           bool // matched the blocklist
+	staging          bool // has a finding that is ask because the target is staging
+	listedNonStaging bool // a blocklisted simple command did not itself target staging
 }
 
 type evaluator struct {
-	pol     *Policy
-	res     *result
-	depth   int
-	cwd     string // "" when unknown
-	vars    map[string]string
-	procs   map[string]input // process substitutions by placeholder path
-	written map[string]bool  // files written by this command; true if fetched
-	visited map[string]bool  // script files already inspected
-	remote  bool             // evaluating a command for another host or container
-	staged  bool             // and that host is staging
+	pol         *Policy
+	res         *result
+	depth       int
+	cwd         string // "" when unknown
+	vars        map[string]string
+	secretVars  map[string]bool  // variables holding credential data
+	procs       map[string]input // process substitutions by placeholder path
+	written     map[string]bool  // files written by this command; true if fetched
+	secretFiles map[string]bool  // files written with credential data
+	visited     map[string]bool  // script files already inspected
+	remote      bool             // evaluating a command for another host or container
+	staged      bool             // and that host is staging
+	branching   bool             // inside a conditional or loop body
 }
 
 func newEvaluator(p *Policy, cwd string) *evaluator {
 	return &evaluator{
 		pol: p, res: &result{}, cwd: cwd,
-		vars: map[string]string{}, procs: map[string]input{},
-		written: map[string]bool{}, visited: map[string]bool{},
+		vars: map[string]string{}, secretVars: map[string]bool{}, procs: map[string]input{},
+		written: map[string]bool{}, secretFiles: map[string]bool{}, visited: map[string]bool{},
 	}
 }
 
@@ -95,6 +99,7 @@ func (e *evaluator) sub() *evaluator {
 	n := *e
 	n.depth++
 	n.vars = maps.Clone(e.vars)
+	n.secretVars = maps.Clone(e.secretVars)
 	return &n
 }
 
@@ -168,16 +173,44 @@ func (e *evaluator) stmt(s *syntax.Stmt, in input) {
 		}
 		e.call(c, in)
 		return
+	case *syntax.Subshell:
+		sub := e.sub()
+		for _, k := range children(s) {
+			sub.stmt(k, in)
+		}
+		return
 	case *syntax.DeclClause:
 		for _, a := range c.Args {
 			e.assign(a, e.vars)
 		}
+	case *syntax.IfClause, *syntax.CaseClause:
+		prev := e.branching
+		e.branching = true
+		for _, k := range children(s) {
+			e.stmt(k, in)
+		}
+		e.branching = prev
+		return
 	case *syntax.ForClause:
 		if it, ok := c.Loop.(*syntax.WordIter); ok && it.Name != nil {
 			e.vars[it.Name.Value] = dyn
 		}
+		prev := e.branching
+		e.branching = true
+		for _, k := range children(s) {
+			e.stmt(k, in)
+		}
+		e.branching = prev
+		return
 	case *syntax.WhileClause:
 		e.loop(c)
+		prev := e.branching
+		e.branching = true
+		for _, k := range children(s) {
+			e.stmt(k, in)
+		}
+		e.branching = prev
+		return
 	case *syntax.FuncDecl:
 		e.forkBomb(c)
 	}
@@ -244,11 +277,19 @@ func (e *evaluator) assign(a *syntax.Assign, into map[string]string) {
 			e.ask("code-injection", name+" makes other programs run extra code")
 		}
 	}
-	// Different values may come from different branches, so give up on them.
-	if old, ok := into[name]; ok && old != val {
-		val = dyn
+	// Different values may come from different branches, so give up on them;
+	// in straight-line code, overwrite with the latest value.
+	if e.branching {
+		if old, ok := into[name]; ok && old != val {
+			val = dyn
+		}
 	}
 	into[name] = val
+	if a.Value != nil && e.taint(a.Value).secret {
+		e.secretVars[name] = true
+	} else if !e.branching {
+		delete(e.secretVars, name)
+	}
 }
 
 // ---- expansion
@@ -306,7 +347,8 @@ func (e *evaluator) fields(words []*syntax.Word) []string {
 		var b strings.Builder
 		_ = syntax.NewPrinter().Print(&b, w)
 		// Brace expansion is exponential, so do not expand suspicious words.
-		if strings.Count(b.String(), "{") > 8 && strings.Contains(b.String(), ",") && w.Lit() != "" || bigRange.MatchString(w.Lit()) {
+		rendered := b.String()
+		if strings.Count(rendered, "{") > 8 && strings.Contains(rendered, ",") || bigRange.MatchString(rendered) {
 			out = append(out, dyn)
 			continue
 		}
@@ -439,8 +481,12 @@ func (e *evaluator) taint(n syntax.Node) input {
 	var out input
 	syntax.Walk(n, func(c syntax.Node) bool {
 		switch c := c.(type) {
+		case *syntax.ParamExp:
+			if c.Param != nil && e.secretVars[c.Param.Value] {
+				out.secret = true
+			}
 		case *syntax.Redirect:
-			if c.Word != nil && c.Op.String() == "<" && secretPath.MatchString(e.literal(c.Word)) {
+			if c.Word != nil && c.Op.String() == "<" && e.isSecretPath(e.literal(c.Word)) {
 				out.secret = true
 			}
 		case *syntax.CallExpr:
@@ -457,7 +503,7 @@ func (e *evaluator) taint(n syntax.Node) input {
 				out.fetched = true
 			case isShell(name):
 				out.shell = true
-			case readsSecret(name, argv[1:]):
+			case readsSecret(name, argv[1:]) || slices.ContainsFunc(argv[1:], e.isSecretPath):
 				out.secret = true
 			}
 		}
@@ -466,7 +512,8 @@ func (e *evaluator) taint(n syntax.Node) input {
 	return out
 }
 
-// nestedTaint is taint limited to substitutions inside a command's words.
+// nestedTaint is taint limited to substitutions and tainted variables inside a
+// command's words.
 func (e *evaluator) nestedTaint(call *syntax.CallExpr) input {
 	var out input
 	if call == nil {
@@ -476,7 +523,32 @@ func (e *evaluator) nestedTaint(call *syntax.CallExpr) input {
 		t := e.taint(s)
 		out.fetched, out.secret = out.fetched || t.fetched, out.secret || t.secret
 	}
+	for _, w := range call.Args {
+		syntax.Walk(w, func(n syntax.Node) bool {
+			if pe, ok := n.(*syntax.ParamExp); ok && pe.Param != nil && e.secretVars[pe.Param.Value] {
+				out.secret = true
+			}
+			return true
+		})
+	}
 	return out
+}
+
+func (e *evaluator) isSecretPath(a string) bool {
+	if isSecretArg(a) {
+		return true
+	}
+	if len(e.secretFiles) == 0 {
+		return false
+	}
+	p := e.abs(strings.TrimPrefix(a, "@"))
+	return p != "" && e.secretFiles[p]
+}
+
+func (e *evaluator) markSecret(path string) {
+	if p := e.abs(path); p != "" && !strings.HasPrefix(p, "/dev/fd") && p != "/dev/null" {
+		e.secretFiles[p] = true
+	}
 }
 
 func (e *evaluator) redirect(r *syntax.Redirect, in input) input {
@@ -516,6 +588,9 @@ func (e *evaluator) redirect(r *syntax.Redirect, in input) input {
 	}
 	e.write(target, "redirects output to")
 	e.created(target, e.nodeFetched(in))
+	if in.secret {
+		e.markSecret(target)
+	}
 	return in
 }
 
@@ -568,7 +643,12 @@ var wrappers = map[string]wrapper{
 	"taskset":    {operands: 1}, "chrt": {operands: 1},
 	"flock":   {valued: []string{"-w", "-E", "--timeout", "--conflict-exit-code"}, operands: 1},
 	"unshare": {}, "strace": {valued: []string{"-e", "-o", "-p", "-s", "-u"}}, "ltrace": {valued: []string{"-e", "-o", "-p", "-s", "-u"}},
-	"nsenter": {valued: []string{"-t", "-S", "-G", "--target"}},
+	"nsenter":     {valued: []string{"-t", "-S", "-G", "--target"}},
+	"rlwrap":      {valued: []string{"-f", "-H", "-P", "-S", "-b", "-C", "-D", "-p", "-q", "-s", "-t", "-w"}},
+	"bwrap":       {valued: []string{"--bind", "--ro-bind", "--dev-bind", "--symlink", "--tmpfs", "--proc", "--dev", "--dir", "--chdir", "--setenv", "--unsetenv"}},
+	"firejail":    {valued: []string{"--profile", "--net", "--private", "--whitelist", "--blacklist"}},
+	"runuser":     {valued: []string{"-u", "-g", "-G", "-s", "--user", "--group", "--shell"}},
+	"systemd-run": {valued: []string{"-u", "--unit", "-p", "--property", "--uid", "--gid", "--working-directory"}},
 }
 
 var assignment = regexp.MustCompile(`^[A-Za-z_]\w*=`)
@@ -645,13 +725,22 @@ func (e *evaluator) exec(argv []string, env map[string]string, in input, node *s
 		e.dynamic("the program to run is only known at runtime")
 		return
 	}
+	listedHere := false
 	if key := argvKey(inner); key != "" && e.pol.argv[key] {
 		e.res.listed = true
+		listedHere = true
 	}
 	if strings.Contains(inner[0], "/") {
 		e.runFile(inner[0])
 	}
+	stagingBefore := e.res.staging
+	e.res.staging = false
 	e.rules(&command{name: strings.ToLower(filepath.Base(inner[0])), args: inner[1:], env: all, in: in, node: node})
+	stagingHere := e.res.staging
+	e.res.staging = stagingBefore || stagingHere
+	if listedHere && !stagingHere {
+		e.res.listedNonStaging = true
+	}
 }
 
 // feed judges code that a shell reads from in.

@@ -137,7 +137,7 @@ func (e *evaluator) rules(c *command) {
 		e.evalSource(c)
 	case oneOf(n, "perl ruby node nodejs php osascript lua deno bun") || strings.HasPrefix(n, "python"):
 		e.interpreter(c)
-	case oneOf(n, "xargs find fd parallel watch ssh ansible ansible-playbook salt pdsh clush parallel-ssh pssh"):
+	case oneOf(n, "xargs find fd parallel watch ssh su tmux screen script ansible ansible-playbook salt pdsh clush parallel-ssh pssh"):
 		e.runners(c)
 	case oneOf(n, "kubectl oc k helm flux argocd terraform tofu terragrunt aws gcloud gsutil az docker podman nerdctl docker-compose crictl ctr"):
 		e.infra(c)
@@ -214,7 +214,7 @@ func (e *evaluator) evalSource(c *command) {
 var (
 	codeSocket = regexp.MustCompile(`(?is)socket.*(dup2|subprocess|exec|/bin/)|TCPSocket.*exec`)
 	codeFetch  = regexp.MustCompile(`(?is)(exec|eval)\b.*(urlopen|urllib|requests\.|https?://)`)
-	codeRisky  = regexp.MustCompile(`(?i)rmtree|unlink|os\.(remove|system|popen|exec|kill)|subprocess|child_process|\bexec\b|\bsystem\b|\bspawn|rmSync|rm_rf|do shell script|open\([^)]*['"][wa]b?\+?['"]|write_text|writeFile|` + "`")
+	codeRisky  = regexp.MustCompile(`(?i)rmtree|unlink|os\.(remove|system|popen|exec|kill)|subprocess|child_process|\bexec\b|\bsystem\b|\bspawn|rmSync|rm_rf|fs\.rm\b|__import__|do shell script|open\([^)]*(?:mode\s*=\s*)?['"][wa]b?\+?['"]|write_text|write_bytes|writeFile|` + "`")
 )
 
 func (e *evaluator) code(c *command, src string) {
@@ -242,10 +242,24 @@ func (e *evaluator) interpreter(c *command) {
 		flags = []string{"-e", "-E", "-ne", "-pe", "-pie", "-lne", "-lane", "-nle"}
 	}
 	found := false
-	for i, a := range c.args {
-		if slices.Contains(flags, a) && i+1 < len(c.args) {
-			found = true
-			e.code(c, c.args[i+1])
+	for _, src := range values(c.args, flags...) {
+		found = true
+		e.code(c, src)
+	}
+	if strings.HasPrefix(c.name, "python") {
+		for i, a := range c.args {
+			if a == "-m" && i+1 < len(c.args) {
+				mod, rest := c.args[i+1], c.args[i+2:]
+				switch {
+				case mod == "pip" || strings.HasPrefix(mod, "pip."):
+					e.sub().exec(append([]string{"pip"}, rest...), c.env, c.in, c.node)
+				case oneOf(mod, "http.server SimpleHTTPServer CGIHTTPServer smtpd"):
+					e.ask("network", "python -m "+mod+" starts a network server")
+				case oneOf(mod, "pdb webbrowser"):
+					e.dynamic("python -m " + mod + " can run arbitrary actions")
+				}
+				return
+			}
 		}
 	}
 	files := operands(c.args, append(flags, "-m", "-W", "-X", "-I", "-r")...)
@@ -254,7 +268,7 @@ func (e *evaluator) interpreter(c *command) {
 			e.write(f, "edits")
 		}
 	}
-	if found || has(c.args, "-m", "--version", "-V", "-v", "--help") {
+	if found || has(c.args, "--version", "-V", "-v", "--help") {
 		return
 	}
 	if len(files) > 0 && files[0] != "-" {
@@ -291,6 +305,28 @@ func (e *evaluator) runners(c *command) {
 		}
 	case "watch":
 		e.sub().script(strings.Join(operands(c.args, "-n", "--interval"), " "), input{})
+	case "su":
+		for _, sc := range values(c.args, "-c", "--command") {
+			e.sub().script(sc, c.in)
+		}
+	case "tmux":
+		ops := operands(c.args, "-L", "-S", "-f", "-t", "-s", "-n", "-c", "-x", "-y", "-e")
+		if len(ops) >= 2 && oneOf(ops[0], "new new-session neww new-window splitw split-window run run-shell respawn-pane respawnp") {
+			e.sub().script(strings.Join(ops[1:], " "), input{})
+		}
+	case "screen":
+		ops := operands(c.args, "-S", "-c", "-h", "-L", "-Logfile", "-s", "-t", "-T")
+		if len(ops) > 0 {
+			e.sub().exec(ops, c.env, input{}, nil)
+		}
+	case "script":
+		if cmds := values(c.args, "-c", "--command"); len(cmds) > 0 {
+			for _, sc := range cmds {
+				e.sub().script(sc, c.in)
+			}
+		} else if ops := operands(c.args, "-t", "-F"); len(ops) > 1 {
+			e.sub().exec(ops[1:], c.env, input{}, nil)
+		}
 	case "ssh":
 		if v := strings.ToLower(strings.Join(values(c.args, "-o"), " ")); strings.Contains(v, "command") {
 			e.ask("code-injection", "ssh option runs a local command")
@@ -307,6 +343,9 @@ func (e *evaluator) runners(c *command) {
 			return
 		}
 		host, rest := c.args[i], c.args[i+1:]
+		if _, h, ok := strings.Cut(host, "@"); ok {
+			host = h
+		}
 		e.exfil(c, "ssh")
 		l, _ := e.pol.environment([]string{host}, []string{host})
 		r := e.onRemote(l == Ask)
@@ -461,7 +500,7 @@ func (e *evaluator) infra(c *command) {
 		e.kubectl(c)
 	case "helm":
 		verb := at(operands(a, "-n", "--namespace", "--kube-context", "--kubeconfig"), 0)
-		if has(a, "--dry-run") {
+		if has(a, "--dry-run") && !has(a, "--dry-run=false") {
 			return
 		}
 		scaled := regexp.MustCompile(`(?i)replica(s|count)?=0\b`).MatchString(strings.Join(a, " "))
@@ -506,7 +545,7 @@ func (e *evaluator) kubectl(c *command) {
 	}
 	line := strings.Join(a, " ")
 	env := func(reason string) { e.environment(c, "kubernetes", reason, kubeFlags, kubeVars) }
-	if has(a, "--dry-run") && !has(a, "--dry-run=none") {
+	if has(a, "--dry-run") && !has(a, "--dry-run=none", "--dry-run=false") {
 		return
 	}
 	switch verb {
@@ -527,6 +566,8 @@ func (e *evaluator) kubectl(c *command) {
 	case "apply":
 		if has(a, "--prune") {
 			env("apply --prune deletes resources")
+		} else {
+			env("kubectl apply changes cluster resources")
 		}
 	case "create":
 		if strings.Contains(line, "cluster-admin") {
@@ -541,6 +582,12 @@ func (e *evaluator) kubectl(c *command) {
 			env("starts a privileged pod")
 		}
 	case "exec":
+		if len(inner) == 0 {
+			ops := operands(a, "--context", "--kubeconfig", "--cluster", "--server", "-s", "-n", "--namespace", "--user", "--token", "--as", "-c", "--container", "--pod-running-timeout")
+			if idx := slices.Index(ops, "exec"); idx >= 0 && idx+2 < len(ops) {
+				inner = ops[idx+2:]
+			}
+		}
 		if len(inner) > 0 {
 			l, _ := e.target(c, kubeFlags, kubeVars)
 			e.onRemote(l == Ask).exec(inner, map[string]string{}, c.in, nil)
@@ -575,8 +622,13 @@ func (e *evaluator) terraform(c *command) {
 	if verb == "workspace" {
 		extra = rest
 	}
+	for _, v := range values(a, "-var") {
+		if k, val, ok := strings.Cut(v, "="); ok && oneOf(strings.ToLower(strings.TrimSpace(k)), "env environment stage tier workspace") {
+			extra = append(extra, val)
+		}
+	}
 	e.environment(c, "iac", c.name+" "+verb+" changes live infrastructure or its state",
-		[]string{"-chdir", "-var", "-var-file", "--working-dir", "--terragrunt-working-dir"}, []string{"TF_WORKSPACE", "AWS_PROFILE"}, extra...)
+		[]string{"-chdir", "-var-file", "--working-dir", "--terragrunt-working-dir"}, []string{"TF_WORKSPACE", "AWS_PROFILE"}, extra...)
 }
 
 func (e *evaluator) aws(c *command) {
@@ -780,6 +832,17 @@ func (e *evaluator) sql(c *command, env func(rule, reason string)) {
 		e.ask("database", c.name+" runs a script file that was not inspected")
 	}
 	for _, t := range text {
+		if c.name == "sqlite3" && regexp.MustCompile(`(?im)^\s*\.(shell|system)\b`).MatchString(t) {
+			for _, ln := range strings.Split(t, "\n") {
+				ln = strings.TrimSpace(ln)
+				if rest, ok := strings.CutPrefix(ln, ".shell"); ok {
+					e.sub().script(strings.TrimSpace(rest), input{})
+				} else if rest, ok := strings.CutPrefix(ln, ".system"); ok {
+					e.sub().script(strings.TrimSpace(rest), input{})
+				}
+			}
+			e.dynamic("sqlite3 runs a shell command")
+		}
 		if sqlDrop.MatchString(t) {
 			env("database", "drops or empties database objects")
 		}
@@ -809,8 +872,11 @@ func (e *evaluator) forge(c *command) {
 		return
 	}
 	a := c.args
+	gitDangerCfg := regexp.MustCompile(`(?i)^(alias\..*=!|core\.(pager|sshcommand|editor|hookspath|fsmonitor)=)`)
 	for len(a) > 0 && strings.HasPrefix(a[0], "-") {
-		if a[0] == "-c" && regexp.MustCompile(`(?i)^(alias\..*=!|core\.(pager|sshcommand|editor|hookspath|fsmonitor)=)`).MatchString(at(a, 1)) {
+		if a[0] == "-c" && gitDangerCfg.MatchString(at(a, 1)) {
+			e.ask("code-injection", "git option runs a program")
+		} else if strings.HasPrefix(a[0], "-c") && len(a[0]) > 2 && gitDangerCfg.MatchString(a[0][2:]) {
 			e.ask("code-injection", "git option runs a program")
 		}
 		n := 1
@@ -887,7 +953,10 @@ func (e *evaluator) push(a, ops []string) {
 	}
 	force := short(a, 'f') || has(a, "--force", "--force-with-lease", "--force-if-includes")
 	del := short(a, 'd') || has(a, "--delete")
-	refs := ops[min(1, len(ops)):]
+	refs := ops
+	if !has(a, "--repo") {
+		refs = ops[min(1, len(ops)):]
+	}
 	if (force || del) && len(refs) == 0 {
 		e.deny("git", "force-push without a named branch; name the branch explicitly")
 		return
@@ -974,6 +1043,9 @@ func (e *evaluator) network(c *command) {
 	switch c.name {
 	case "curl", "wget", "http", "https":
 		e.exfil(c, c.name)
+		if regexp.MustCompile(`(?i)(169\.254\.169\.254|169\.254\.170\.2|metadata\.google\.internal)`).MatchString(line) {
+			e.deny("exfiltration", c.name+" accesses cloud instance metadata endpoint")
+		}
 		for _, v := range values(a, "-d", "--data", "--data-binary", "--data-raw", "--data-urlencode", "-F", "--form", "-T", "--upload-file", "--post-file", "--body-file") {
 			_, file, ok := strings.Cut(v, "@")
 			if !ok && has(a, "-T", "--upload-file", "--post-file", "--body-file") {
@@ -981,7 +1053,7 @@ func (e *evaluator) network(c *command) {
 			}
 			switch {
 			case !ok || file == "-":
-			case isSecretArg(file):
+			case e.isSecretPath(file):
 				e.deny("exfiltration", "uploads "+file)
 			default:
 				e.ask("upload", "uploads file "+file)
@@ -1088,6 +1160,9 @@ func (e *evaluator) system(c *command) {
 		for _, p := range operands(a, "-s", "--size", "-r", "-t", "-d") {
 			e.write(p, n+" writes to")
 			e.created(p, c.in.fetched)
+			if c.in.secret {
+				e.markSecret(p)
+			}
 		}
 	case n == "sed" || n == "gsed":
 		if short(a, 'i') || has(a, "--in-place") {
@@ -1105,13 +1180,17 @@ func (e *evaluator) system(c *command) {
 		}
 		e.write(dst, n+" writes to")
 		e.created(dst, false)
+		if slices.ContainsFunc(srcs, e.isSecretPath) {
+			e.markSecret(dst)
+		}
 		if n == "mv" {
 			for _, s := range srcs {
-				if p := e.abs(s); p != "" && e.isSensitive(p) || dst == "/dev/null" {
+				sp := e.abs(s)
+				if sp != "" && e.isSensitive(sp) || dst == "/dev/null" {
 					e.host("system-files", "moves "+s+" away")
 				}
 				for _, own := range e.pol.protected {
-					if own == e.abs(s) {
+					if sp != "" && within(own, sp) {
 						e.deny("self-protection", "moves a file that belongs to this hook")
 					}
 				}
@@ -1251,8 +1330,8 @@ func (e *evaluator) permissions(c *command, ops []string) {
 		return
 	}
 	mode, files := ops[0], ops[1:]
-	if c.name == "chattr" || c.name == "setfacl" {
-		files = ops
+	if c.name == "chattr" || c.name == "setfacl" || has(c.args, "--reference") {
+		mode, files = "", ops
 	}
 	if c.name == "chmod" && regexp.MustCompile(`^[ugoa]*\+[rwxXt]*s|^[2467]\d{3}$`).MatchString(mode) {
 		e.host("privileges", "sets the setuid or setgid bit")
@@ -1271,7 +1350,7 @@ func (e *evaluator) permissions(c *command, ops []string) {
 			e.ask("permissions", "opens or removes access recursively on "+f)
 		}
 		for _, own := range e.pol.protected {
-			if p == own {
+			if p != "" && within(own, p) {
 				e.deny("self-protection", "changes a file that belongs to this hook")
 			}
 		}

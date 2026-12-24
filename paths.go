@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -21,7 +22,7 @@ var (
 	harmlessDev   = regexp.MustCompile(`^/dev/(null|zero|stdin|stdout|stderr|tty|fd/.*)$`)
 	sensitiveHome = regexp.MustCompile(`^\.(ssh|aws|kube|gnupg|docker|netrc|pgpass|config/gh)(/|$)`)
 	startupFile   = regexp.MustCompile(`^\.(bashrc|bash_profile|bash_login|profile|zshrc|zshenv|zprofile|zlogin|gitconfig)$|^library/launchagents/`)
-	hookFile      = regexp.MustCompile(`(^|/)\.cursor/hooks(\.json|/|$)`)
+	hookFile      = regexp.MustCompile(`(^|/)\.cursor/hooks(\.json|/|$)|(^|/)\.claude/settings(\.local)?\.json$`)
 	allGlob       = regexp.MustCompile(`^(\.?\*+|\?\*|\.\[.*\]\*|\{.*\*.*\})$`)
 )
 
@@ -37,6 +38,27 @@ func normPath(p string) string {
 	return p
 }
 
+// resolveSymlinks resolves symlinks for existing local paths (or their
+// immediate existing parent directory) without walking up into unrelated
+// root/autofs mountpoints for synthetic paths.
+func resolveSymlinks(p string) string {
+	if _, err := os.Lstat(p); err == nil {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			return resolved
+		}
+		return p
+	}
+	dir, base := filepath.Dir(p), filepath.Base(p)
+	if dir != p {
+		if _, err := os.Lstat(dir); err == nil {
+			if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+				return filepath.Join(resolved, base)
+			}
+		}
+	}
+	return p
+}
+
 // abs returns a normalized absolute path, or "" when it cannot be known.
 func (e *evaluator) abs(p string) string {
 	if p == "" || strings.Contains(p, dyn) {
@@ -47,6 +69,9 @@ func (e *evaluator) abs(p string) string {
 			return ""
 		}
 		p = filepath.Join(e.cwd, p)
+	}
+	if !e.remote && (e.pol.homeExists || e.pol.home == "" || !within(normPath(p), normPath(e.pol.home))) {
+		p = resolveSymlinks(p)
 	}
 	return normPath(p)
 }
@@ -75,7 +100,16 @@ func (e *evaluator) isSystem(p string) bool {
 // isSensitive reports whether p is a system path or holds credentials.
 func (e *evaluator) isSensitive(p string) bool {
 	rel, ok := e.inHome(p)
-	return ok && sensitiveHome.MatchString(rel) || e.isSystem(p)
+	if ok {
+		if sensitiveHome.MatchString(rel) {
+			return true
+		}
+		first, _, _ := strings.Cut(rel, "/")
+		if strings.HasPrefix(first, ".") && strings.ContainsAny(first, "*?[") {
+			return true
+		}
+	}
+	return e.isSystem(p)
 }
 
 // knownPrefix returns the fixed directory part of a partly dynamic path.

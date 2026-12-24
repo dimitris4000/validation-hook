@@ -92,10 +92,34 @@ func TestBlocklist(t *testing.T) {
 	want(t, p, "allow", "cd /", testCwd)
 	want(t, p, "allow", "custom-tool --help", testCwd)
 	want(t, p, "ask", "terraform destroy -auto-approve -var env=staging", testCwd)
+	want(t, p, "deny", "kubectl --context staging delete ns payments && custom-tool --wipe", testCwd)
 	want(t, p, "deny", "echo > "+file, testCwd)
+	want(t, p, "deny", "mv "+filepath.Dir(file)+" /tmp/gone", testCwd)
+	want(t, p, "deny", "chmod 000 "+filepath.Dir(file), testCwd)
 	if err := testPolicy().LoadBlocklist(file + ".missing"); err == nil {
 		t.Error("missing blocklist must be an error")
 	}
+}
+
+func TestSymlinkSelfProtectionAndSensitive(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "hook.bin")
+	if err := os.WriteFile(secret, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "alias")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Fatal(err)
+	}
+	etcLink := filepath.Join(dir, "etc-link")
+	if err := os.Symlink("/etc", etcLink); err != nil {
+		t.Fatal(err)
+	}
+	p := NewPolicy(dir, "staging,stage,stg", "production,prod,prd")
+	p.Protect(secret)
+	want(t, p, "deny", "echo x > "+link, dir)
+	want(t, p, "deny", "rm -f "+link, dir)
+	want(t, p, "deny", "echo x > "+filepath.Join(etcLink, "passwd"), dir)
 }
 
 func TestBlockDynamic(t *testing.T) {
