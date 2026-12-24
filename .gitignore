@@ -1,0 +1,5 @@
+# Compiled binaries and test artifacts
+/validation-hook
+*.exe
+*.test
+*.out
