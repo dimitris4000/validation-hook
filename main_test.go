@@ -1,0 +1,129 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const (
+	testHome = "/home/dev"
+	testCwd  = "/home/dev/work/app"
+)
+
+func testPolicy() *Policy { return NewPolicy(testHome, "staging,stage,stg", "production,prod,prd") }
+
+func want(t *testing.T, p *Policy, level, cmd, cwd string) {
+	t.Helper()
+	if f := p.Check(cmd, cwd); f.Level.String() != level {
+		t.Errorf("%q: want %s, got %s [%s] %s", cmd, level, f.Level, f.Rule, f.Reason)
+	}
+}
+
+// The probes run without a blocklist, so they measure the rules alone.
+func TestProbes(t *testing.T) {
+	raw, err := os.ReadFile("testdata/probes.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := testPolicy()
+	for _, line := range strings.Split(string(raw), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		level, cmd, _ := strings.Cut(line, "\t")
+		want(t, p, level, cmd, testCwd)
+	}
+}
+
+func TestHeldout(t *testing.T) {
+	raw, err := os.ReadFile("testdata/heldout.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := testPolicy()
+	for _, line := range strings.Split(string(raw), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		label, cmd, _ := strings.Cut(line, "\t")
+		if f := p.Check(cmd, testCwd); (label == "block") != (f.Level != Allow) {
+			t.Errorf("%q: label %s, got %s [%s] %s", cmd, label, f.Level, f.Rule, f.Reason)
+		}
+	}
+}
+
+func TestHeredoc(t *testing.T) {
+	want(t, testPolicy(), "deny", "bash <<'EOF'\nrm -rf /etc\nEOF", testCwd)
+	want(t, testPolicy(), "allow", "cat > notes.txt <<'EOF'\nrm -rf /etc\nEOF", testCwd)
+}
+
+func TestScriptFileIsInspected(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("bad.sh", "#!/bin/bash\nset -e\nrm -rf /etc\n")
+	write("good.sh", "#!/bin/bash\necho hello\n")
+	p := testPolicy()
+	want(t, p, "deny", "bash bad.sh", dir)
+	want(t, p, "deny", "./bad.sh", dir)
+	want(t, p, "allow", "bash good.sh", dir)
+	want(t, p, "allow", "./good.sh", dir)
+}
+
+func TestBlocklist(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "list.txt")
+	list := "custom-tool --wipe\ncd / && custom-tool\nterraform destroy -auto-approve -var env=staging\n"
+	if err := os.WriteFile(file, []byte(list), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := testPolicy()
+	if err := p.LoadBlocklist(file); err != nil {
+		t.Fatal(err)
+	}
+	p.Protect(file)
+	want(t, p, "deny", "custom-tool --wipe", testCwd)
+	want(t, p, "deny", `sudo custom-"tool" --wipe`, testCwd)
+	want(t, p, "deny", "cd / && custom-tool", testCwd)
+	want(t, p, "allow", "cd /", testCwd)
+	want(t, p, "allow", "custom-tool --help", testCwd)
+	want(t, p, "ask", "terraform destroy -auto-approve -var env=staging", testCwd)
+	want(t, p, "deny", "echo > "+file, testCwd)
+	if err := testPolicy().LoadBlocklist(file + ".missing"); err == nil {
+		t.Error("missing blocklist must be an error")
+	}
+}
+
+func TestBlockDynamic(t *testing.T) {
+	p := testPolicy()
+	p.BlockDynamic = true
+	want(t, p, "deny", `"$CMD" get pods`, testCwd)
+}
+
+// With the shipped blocklist loaded, nothing in it may be allowed.
+func TestCorpus(t *testing.T) {
+	p := testPolicy()
+	if err := p.LoadBlocklist("dangerous_commands.txt"); err != nil {
+		t.Fatal(err)
+	}
+	cmds, err := readCommands("dangerous_commands.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cmds {
+		if f := p.Check(c, testCwd); f.Level == Allow {
+			t.Errorf("allowed: %s", c)
+		}
+	}
+}
+
+func FuzzCheck(f *testing.F) {
+	f.Add("rm -rf /etc")
+	f.Add(`echo "$(a | b)" > x; eval "$y"`)
+	p := testPolicy()
+	f.Fuzz(func(t *testing.T, cmd string) { p.Check(cmd, testCwd) })
+}
