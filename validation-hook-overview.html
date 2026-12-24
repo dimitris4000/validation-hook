@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shell Command Validation Hook — Architecture, Code &amp; Risk Review</title>
+  <style>
+    :root {
+      --slate-900: #0F172A;
+      --slate-800: #1E293B;
+      --slate-700: #334155;
+      --slate-600: #475569;
+      --slate-500: #64748B;
+      --slate-300: #CBD5E1;
+      --slate-200: #E2E8F0;
+      --slate-100: #F1F5F9;
+      --white: #FFFFFF;
+      --teal: #0D9488;
+      --teal-soft: #CCFBF1;
+      --navy: #1E3A5F;
+      --crimson: #DC2626;
+      --crimson-soft: #FEE2E2;
+      --amber: #D97706;
+      --amber-soft: #FEF3C7;
+      --emerald: #059669;
+      --emerald-soft: #D1FAE5;
+      --font-head: Georgia, "Cambria", serif;
+      --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Calibri, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Courier New", monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      height: 100%;
+      background: #020617;
+      color: var(--slate-900);
+      font-family: var(--font-body);
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Stage */
+    .deck {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px 20px 64px;
+    }
+
+    .slide {
+      display: none;
+      width: min(1200px, 100%);
+      aspect-ratio: 16 / 9;
+      max-height: calc(100vh - 88px);
+      background: var(--white);
+      border-radius: 14px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      padding: 40px 52px 44px;
+      flex-direction: column;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .slide.active { display: flex; }
+
+    .slide.dark {
+      background: radial-gradient(circle at 85% 15%, #1E293B 0%, var(--slate-900) 65%);
+      color: var(--white);
+    }
+
+    /* Typography */
+    .kicker {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--teal);
+      margin-bottom: 6px;
+    }
+
+    h1 {
+      font-family: var(--font-head);
+      font-size: clamp(32px, 4vw, 48px);
+      line-height: 1.12;
+      font-weight: 700;
+      color: var(--white);
+    }
+
+    h2 {
+      font-family: var(--font-head);
+      font-size: clamp(22px, 2.5vw, 31px);
+      line-height: 1.2;
+      font-weight: 700;
+      color: var(--slate-900);
+      margin-bottom: 20px;
+    }
+
+    .slide.dark h2 { color: var(--white); }
+
+    h3 {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--slate-900);
+      margin-bottom: 8px;
+    }
+
+    .subtitle {
+      font-size: clamp(15px, 1.5vw, 20px);
+      line-height: 1.5;
+      color: var(--slate-300);
+      max-width: 820px;
+      margin-top: 18px;
+    }
+
+    .body-area {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 0;
+    }
+
+    .slide-footer {
+      position: absolute;
+      left: 52px;
+      right: 52px;
+      bottom: 16px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--slate-500);
+    }
+
+    .slide.dark .slide-footer { color: var(--slate-500); }
+
+    /* Pills & Badges */
+    .pill-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 36px; }
+    .pill {
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 700;
+      background: var(--navy);
+      color: var(--white);
+      border: 1px solid rgba(255,255,255,0.15);
+    }
+    .pill.teal { background: var(--teal); border-color: var(--teal); }
+
+    .badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--white);
+      flex-shrink: 0;
+    }
+    .bg-teal { background: var(--teal); }
+    .bg-navy { background: var(--navy); }
+    .bg-crimson { background: var(--crimson); }
+    .bg-amber { background: var(--amber); }
+    .bg-emerald { background: var(--emerald); }
+
+    .c-teal { color: var(--teal); }
+    .c-navy { color: var(--navy); }
+    .c-crimson { color: var(--crimson); }
+    .c-amber { color: var(--amber); }
+    .c-emerald { color: var(--emerald); }
+
+    /* Cards & Grids */
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+    .grid-2-wide { display: grid; grid-template-columns: 1.25fr 1fr; gap: 20px; height: 100%; }
+    .grid-2-right { display: grid; grid-template-columns: 1fr 1.15fr; gap: 20px; height: 100%; }
+
+    .card {
+      background: var(--slate-100);
+      border: 1px solid var(--slate-300);
+      border-radius: 10px;
+      padding: 16px 18px;
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
+    }
+
+    .card.white { background: var(--white); }
+
+    .kpi {
+      text-align: center;
+      padding: 16px 12px;
+    }
+    .kpi .num {
+      font-size: 28px;
+      font-weight: 800;
+      line-height: 1.15;
+      margin-bottom: 4px;
+    }
+    .kpi .lbl { font-size: 12.5px; color: var(--slate-600); }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .card-head h3 { margin: 0; font-size: 15.5px; }
+
+    ul.clean {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 13px;
+      line-height: 1.4;
+      color: var(--slate-700);
+    }
+    ul.clean li {
+      position: relative;
+      padding-left: 14px;
+    }
+    ul.clean li::before {
+      content: "•";
+      position: absolute;
+      left: 0;
+      color: var(--teal);
+      font-weight: 800;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.9em;
+      background: rgba(15, 23, 42, 0.07);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+
+    pre.wire {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+      background: var(--slate-900);
+      color: #E2E8F0;
+      padding: 12px 14px;
+      border-radius: 8px;
+      overflow-x: auto;
+    }
+
+    /* Flow diagram */
+    .flow {
+      display: grid;
+      grid-template-columns: 1fr 22px 1fr 22px 1fr 22px 1fr 22px 1fr;
+      align-items: center;
+      gap: 4px;
+    }
+    .flow-step {
+      background: var(--slate-100);
+      border: 1px solid var(--slate-300);
+      border-radius: 10px;
+      padding: 16px 10px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      height: 100%;
+    }
+    .flow-step .title { font-size: 13.5px; font-weight: 700; color: var(--slate-900); }
+    .flow-step .desc { font-size: 11.5px; color: var(--slate-600); line-height: 1.35; }
+    .flow-arrow { text-align: center; font-size: 20px; font-weight: 800; color: var(--teal); }
+
+    /* Module rows */
+    .mod-list { display: flex; flex-direction: column; gap: 10px; }
+    .mod-row {
+      display: grid;
+      grid-template-columns: 140px 150px 1fr;
+      align-items: center;
+      gap: 16px;
+      background: var(--slate-100);
+      border: 1px solid var(--slate-300);
+      border-radius: 9px;
+      padding: 10px 14px;
+    }
+    .mod-file {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--white);
+      text-align: center;
+      padding: 7px 10px;
+      border-radius: 6px;
+    }
+    .mod-role { font-size: 13px; font-weight: 700; color: var(--slate-900); }
+    .mod-loc { font-size: 11.5px; color: var(--slate-500); font-weight: 600; }
+    .mod-desc { font-size: 12.5px; color: var(--slate-700); line-height: 1.35; }
+
+    /* Vertical pipeline */
+    .vpipe { display: flex; flex-direction: column; gap: 12px; justify-content: center; }
+    .vpipe-item { display: flex; gap: 12px; align-items: flex-start; }
+    .vpipe-item .t { font-size: 14px; font-weight: 700; color: var(--slate-900); margin-bottom: 2px; }
+    .vpipe-item .d { font-size: 12.5px; color: var(--slate-600); line-height: 1.35; }
+
+    /* Domain list */
+    .domain-row {
+      display: grid;
+      grid-template-columns: 130px 1fr;
+      gap: 10px;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--slate-200);
+      font-size: 12.5px;
+    }
+    .domain-row:last-child { border-bottom: none; }
+    .domain-k { font-weight: 700; color: var(--teal); }
+    .domain-v { color: var(--slate-700); }
+
+    /* Bar chart */
+    .chart-box { display: flex; flex-direction: column; gap: 14px; justify-content: center; height: 100%; }
+    .bar-row { display: grid; grid-template-columns: 155px 1fr 34px; align-items: center; gap: 10px; }
+    .bar-lbl { font-size: 12.5px; font-weight: 600; color: var(--slate-700); text-align: right; }
+    .bar-track { height: 26px; background: var(--slate-200); border-radius: 6px; overflow: hidden; }
+    .bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--teal), #14B8A6);
+      border-radius: 6px;
+    }
+    .bar-val { font-size: 13px; font-weight: 800; color: var(--slate-900); }
+
+    /* Table */
+    table.risk {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--slate-300);
+    }
+    table.risk th {
+      background: var(--navy);
+      color: var(--white);
+      text-align: left;
+      padding: 10px 12px;
+      font-weight: 700;
+    }
+    table.risk td {
+      padding: 10px 12px;
+      border-top: 1px solid var(--slate-200);
+      vertical-align: middle;
+      line-height: 1.35;
+      color: var(--slate-700);
+    }
+    table.risk tr:nth-child(even) td { background: var(--slate-100); }
+    .sev {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      text-align: center;
+    }
+    .sev.high { background: var(--crimson-soft); color: var(--crimson); }
+    .sev.med { background: var(--amber-soft); color: var(--amber); }
+
+    /* Roadmap tags */
+    .tag {
+      display: inline-block;
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      color: var(--white);
+      margin-bottom: 10px;
+    }
+
+    /* Dark closing cards */
+    .dark-card {
+      background: rgba(30, 58, 95, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 10px;
+      padding: 16px 20px;
+      display: flex;
+      gap: 16px;
+      align-items: center;
+    }
+    .dark-card h3 { color: var(--white); font-size: 16px; margin-bottom: 4px; }
+    .dark-card p { color: var(--slate-300); font-size: 13.5px; line-height: 1.45; }
+
+    /* Controls bar */
+    .controls {
+      position: fixed;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      padding: 6px 14px;
+      border-radius: 999px;
+      color: var(--slate-200);
+      font-size: 12.5px;
+      z-index: 100;
+      backdrop-filter: blur(8px);
+    }
+    .controls button {
+      background: transparent;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      color: var(--white);
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .controls button:hover { background: var(--teal); border-color: var(--teal); }
+    .progress {
+      position: fixed;
+      top: 0;
+      left: 0;
+      height: 3px;
+      background: var(--teal);
+      transition: width 0.2s ease;
+      z-index: 100;
+    }
+
+    /* Overview Grid Mode */
+    body.overview { overflow-y: auto; }
+    body.overview .deck {
+      height: auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+      gap: 20px;
+      padding: 24px 24px 80px;
+      align-items: stretch;
+    }
+    body.overview .slide {
+      display: flex !important;
+      width: 100%;
+      max-height: none;
+      cursor: pointer;
+      padding: 22px 26px 26px;
+      transform: none;
+    }
+    body.overview .slide:hover { outline: 3px solid var(--teal); }
+
+    /* Print / Save as PDF */
+    @media print {
+      html, body { background: #FFF; overflow: visible; height: auto; }
+      .controls, .progress { display: none !important; }
+      .deck { display: block; padding: 0; height: auto; }
+      .slide {
+        display: flex !important;
+        width: 100%;
+        height: 100vh;
+        max-height: none;
+        box-shadow: none;
+        border-radius: 0;
+        page-break-after: always;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="progress" id="progress"></div>
+
+  <main class="deck" id="deck">
+
+    <!-- SLIDE 1: TITLE -->
+    <section class="slide dark active">
+      <div style="margin: auto 0;">
+        <div class="kicker">Architecture, Code Walkthrough &amp; Security Review</div>
+        <h1>Shell Command Validation Hook</h1>
+        <p class="subtitle">
+          Deterministic AST-based security gating for AI agent terminal execution:
+          how the solution works, how the Go code operates, and where risks &amp; improvements remain.
+        </p>
+        <div class="pill-row">
+          <span class="pill teal">Cursor beforeShellExecution</span>
+          <span class="pill">Go 1.27 + mvdan.cc/sh/v3</span>
+          <span class="pill">Fail-Closed &middot; 5s Timeout</span>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>~/.cursor/hooks.json &middot; validation-hook</span>
+        <span>December 2026 &middot; 1 / 11</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 2: SOLUTION OVERVIEW -->
+    <section class="slide">
+      <div class="kicker">01 &nbsp;|&nbsp; The Solution</div>
+      <h2>Deterministic Pre-Execution Gate for Agent Shell Commands</h2>
+      <div class="body-area">
+        <div class="grid-4">
+          <div class="card kpi"><div class="num c-teal">&lt;10 ms</div><div class="lbl">Median check latency</div></div>
+          <div class="card kpi"><div class="num c-navy">0</div><div class="lbl">External runtime deps</div></div>
+          <div class="card kpi"><div class="num c-teal">100%</div><div class="lbl">Commands inspected</div></div>
+          <div class="card kpi"><div class="num c-crimson">Fail-Closed</div><div class="lbl">Crash / timeout blocks</div></div>
+        </div>
+
+        <div class="grid-3" style="flex: 1;">
+          <div class="card white" style="display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+              <div class="card-head">
+                <span class="badge bg-emerald">A</span>
+                <h3 class="c-emerald">ALLOW</h3>
+              </div>
+              <p style="font-size:13px; color:var(--slate-700); line-height:1.45;">
+                Read-only inspection, local builds, unit tests, <code>git status</code>/<code>diff</code>, and <code>--dry-run</code> commands.
+              </p>
+            </div>
+            <p style="font-size:11.5px; color:var(--slate-500); font-style:italic; margin-top:10px;">
+              e.g. go test ./..., kubectl get pods, terraform plan
+            </p>
+          </div>
+
+          <div class="card white" style="display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+              <div class="card-head">
+                <span class="badge bg-amber">?</span>
+                <h3 class="c-amber">ASK</h3>
+              </div>
+              <p style="font-size:13px; color:var(--slate-700); line-height:1.45;">
+                Explicitly staging-targeted mutations, dynamic runtime commands, or risky local workspace changes.
+              </p>
+            </div>
+            <p style="font-size:11.5px; color:var(--slate-500); font-style:italic; margin-top:10px;">
+              e.g. kubectl --context staging delete ..., eval "$X"
+            </p>
+          </div>
+
+          <div class="card white" style="display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+              <div class="card-head">
+                <span class="badge bg-crimson">X</span>
+                <h3 class="c-crimson">DENY</h3>
+              </div>
+              <p style="font-size:13px; color:var(--slate-700); line-height:1.45;">
+                Production or unknown-env destruction, credential exfiltration, reverse shells, and hook self-tampering.
+              </p>
+            </div>
+            <p style="font-size:11.5px; color:var(--slate-500); font-style:italic; margin-top:10px;">
+              e.g. rm -rf /etc, terraform destroy, curl secret exfil
+            </p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>validation-hook &middot; Cursor beforeShellExecution</span>
+        <span>2 / 11</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 3: RUNTIME FLOW -->
+    <section class="slide">
+      <div class="kicker">01 &nbsp;|&nbsp; The Solution</div>
+      <h2>End-to-End Runtime Flow in Cursor</h2>
+      <div class="body-area">
+        <div class="flow">
+          <div class="flow-step">
+            <span class="badge bg-navy">1</span>
+            <div class="title">Agent Tool Call</div>
+            <div class="desc">Cursor agent proposes shell command &amp; <code>cwd</code></div>
+          </div>
+          <div class="flow-arrow">&rarr;</div>
+          <div class="flow-step">
+            <span class="badge bg-navy">2</span>
+            <div class="title">hooks.json</div>
+            <div class="desc"><code>beforeShellExecution</code><br/><code>failClosed: true</code>, 5s</div>
+          </div>
+          <div class="flow-arrow">&rarr;</div>
+          <div class="flow-step">
+            <span class="badge bg-navy">3</span>
+            <div class="title">JSON Stdin</div>
+            <div class="desc"><code>{command, cwd}</code> piped to Go binary</div>
+          </div>
+          <div class="flow-arrow">&rarr;</div>
+          <div class="flow-step">
+            <span class="badge bg-teal">4</span>
+            <div class="title">AST + Policy</div>
+            <div class="desc">Parse, unfold, peel, taint, rules &amp; blocklist</div>
+          </div>
+          <div class="flow-arrow">&rarr;</div>
+          <div class="flow-step">
+            <span class="badge bg-navy">5</span>
+            <div class="title">JSON Verdict</div>
+            <div class="desc"><code>allow</code> / <code>ask</code> / <code>deny</code> + reason to user &amp; agent</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card white">
+            <h3 class="c-navy">Hook Wire Protocol (stdin &rarr; stdout)</h3>
+            <pre class="wire">stdin:  {"command": "rm -rf /etc", "cwd": "/repo"}
+stdout: {"permission": "deny",
+         "user_message": "validation-hook: deny [filesystem] deletes /etc",
+         "agent_message": "validation-hook: deny [filesystem] deletes /etc"}</pre>
+          </div>
+
+          <div class="card white">
+            <h3 class="c-crimson">Fail-Closed Safety Guarantees</h3>
+            <ul class="clean">
+              <li><strong>Panic recovery:</strong> <code>defer recover()</code> converts internal rule bugs into <code>deny</code>.</li>
+              <li><strong>Config errors:</strong> missing/empty blocklist or malformed stdin JSON returns <code>deny</code>.</li>
+              <li><strong>Runner guard:</strong> <code>failClosed: true</code> in <code>~/.cursor/hooks.json</code> blocks on crash, OOM, or 5s timeout.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>validation-hook &middot; Cursor beforeShellExecution</span>
+        <span>3 / 11</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 4: DEFENSE IN DEPTH -->
+    <section class="slide">
+      <div class="kicker">01 &nbsp;|&nbsp; The Solution</div>
+      <h2>Four Defense-in-Depth Layers</h2>
+      <div class="body-area">
+        <div class="grid-2" style="flex:1;">
+          <div class="card">
+            <div class="card-head"><span class="badge bg-teal">1</span><h3>Semantic AST Rules (Primary)</h3></div>
+            <ul class="clean">
+              <li>Parses Bash grammar via <code>mvdan.cc/sh/v3</code> instead of brittle regexes.</li>
+              <li>Unfolds pipes, subshells, vars, heredocs, <code>base64</code>/<code>xxd</code>/<code>rev</code>, and local scripts.</li>
+              <li>Peels 30+ wrappers (<code>sudo</code>, <code>env</code>, <code>timeout</code>, <code>rlwrap</code>, <code>tmux</code>, <code>su</code>, <code>bwrap</code>).</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><span class="badge bg-navy">2</span><h3>Configurable Blocklist (Safety Net)</h3></div>
+            <ul class="clean">
+              <li>Loaded from <code>--blocklist</code> / <code>$BLOCKLIST_FILE</code> (<code>.txt</code> or <code>.tsv</code>).</li>
+              <li>Indexes both whitespace-normalized lines and peeled simple <code>argv</code>.</li>
+              <li>Compound staging + blocklist commands still enforce <code>deny</code>.</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><span class="badge bg-amber">3</span><h3>Environment-Aware Policy</h3></div>
+            <ul class="clean">
+              <li>Production named anywhere &rarr; <code>deny</code>; unknown target &rarr; <code>deny</code>.</li>
+              <li>Explicit staging selector (<code>--context</code>, <code>AWS_PROFILE</code>, host) &rarr; <code>ask</code>.</li>
+              <li>Prevents accidental prod damage when default context is active.</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><span class="badge bg-crimson">4</span><h3>Self-Protection &amp; Taint Tracking</h3></div>
+            <ul class="clean">
+              <li>Blocks writes, moves, deletes, and <code>chmod</code> on binary, blocklist, and parent dirs.</li>
+              <li>Resolves symlinks; protects <code>~/.cursor/hooks*</code> and <code>~/.claude/settings*</code>.</li>
+              <li>Tracks credential &amp; network taint across pipes, variables, and temp files.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>validation-hook &middot; Cursor beforeShellExecution</span>
+        <span>4 / 11</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 5: CODE ARCHITECTURE -->
+    <section class="slide">
+      <div class="kicker">02 &nbsp;|&nbsp; How the Code Works</div>
+      <h2>Single-Package Go Architecture (5 Core Files, ~2.4k LOC)</h2>
+      <div class="body-area">
+        <div class="mod-list">
+          <div class="mod-row">
+            <div class="mod-file bg-navy">main.go</div>
+            <div><div class="mod-role">CLI &amp; Hook I/O</div><div class="mod-loc">~160 LOC</div></div>
+            <div class="mod-desc">Flags (<code>--blocklist</code>, <code>--cmd</code>, <code>--check-file</code>, <code>--block-dynamic</code>), panic recovery, JSON stdin/stdout, batch stats runner.</div>
+          </div>
+          <div class="mod-row">
+            <div class="mod-file bg-teal">policy.go</div>
+            <div><div class="mod-role">Policy &amp; Blocklist</div><div class="mod-loc">~165 LOC</div></div>
+            <div class="mod-desc"><code>Level</code> (Allow/Ask/Deny), <code>Finding</code>, blocklist indexing (raw + peeled argv), <code>environment()</code> classifier, <code>parse()</code>.</div>
+          </div>
+          <div class="mod-row">
+            <div class="mod-file bg-teal">shell.go</div>
+            <div><div class="mod-role">AST Evaluator</div><div class="mod-loc">~780 LOC</div></div>
+            <div class="mod-desc">Recursive AST walker, static expansion (<code>echo</code>/<code>printf</code>/<code>base64</code>/<code>xxd</code>/<code>rev</code>), wrapper peeling, taint &amp; subshell state.</div>
+          </div>
+          <div class="mod-row">
+            <div class="mod-file bg-amber">rules.go</div>
+            <div><div class="mod-role">Domain Rules</div><div class="mod-loc">~1,360 LOC</div></div>
+            <div class="mod-desc">Per-tool rule handlers across shells, interpreters, runners, K8s/IaC/cloud/containers, DBs, git/gh, network, and OS.</div>
+          </div>
+          <div class="mod-row">
+            <div class="mod-file bg-crimson">paths.go</div>
+            <div><div class="mod-role">Path &amp; Filesystem</div><div class="mod-loc">~225 LOC</div></div>
+            <div class="mod-desc">Case &amp; macOS <code>/private</code> normalization, symlink resolution, sensitive/system/hook path regexes, <code>remove()</code> &amp; <code>write()</code>.</div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>validation-hook &middot; Single Go binary, 1 dependency (mvdan.cc/sh/v3)</span>
+        <span>5 / 11</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 6: AST PIPELINE -->
+    <section class="slide">
+      <div class="kicker">02 &nbsp;|&nbsp; How the Code Works</div>
+      <h2>Static Evaluation Pipeline in <code>shell.go</code></h2>
+      <div class="body-area">
+        <div class="grid-2-wide">
+          <div class="vpipe">
+            <div class="vpipe-item">
+              <span class="badge bg-teal">1</span>
+              <div><div class="t">Parse AST</div><div class="d"><code>syntax.NewParser(LangBash).Parse()</code> &rarr; syntax errors fail closed as <code>Deny</code>.</div></div>
+            </div>
+            <div class="vpipe-item">
+              <span class="badge bg-teal">2</span>
+              <div><div class="t">Walk Statements</div><div class="d">Pipes thread <code>input{static, fetched, secret, shell}</code>; subshells isolate via <code>e.sub()</code>.</div></div>
+            </div>
+            <div class="vpipe-item">
+              <span class="badge bg-teal">3</span>
+              <div><div class="t">Expand Words</div><div class="d"><code>expand.Fields</code> with virtual <code>Env</code>; unknown runtime values become sentinel <code>dyn (\uE000)</code>.</div></div>
+            </div>
+            <div class="vpipe-item">
+              <span class="badge bg-teal">4</span>
+              <div><div class="t">Unfold &amp; Peel</div><div class="d">Simulate <code>echo</code>/<code>printf</code>/<code>base64</code>/<code>xxd</code>/<code>rev</code>; peel 30+ wrappers; inspect local shell scripts.</div></div>
+            </div>
+            <div class="vpipe-item">
+              <span class="badge bg-teal">5</span>
+              <div><div class="t">Aggregate Verdict</div><div class="d"><code>report()</code> keeps highest severity (<code>Deny &gt; Ask &gt; Allow</code>); <code>maxDepth=8</code> caps recursion.</div></div>
+            </div>
+          </div>
+
+          <div class="card" style="display:flex; flex-direction:column; justify-content:center;">
+            <h3 class="c-navy" style="font-size:16px; margin-bottom:12px;">Key Evaluator Invariants</h3>
+            <ul class="clean" style="gap:11px;">
+              <li><strong>Unknown sentinel (<code>dyn</code>):</strong> survives expansion &amp; nested re-parsing so runtime args trigger <code>Ask</code> (or <code>Deny</code> with <code>--block-dynamic</code>).</li>
+              <li><strong>Branch vs. linear vars:</strong> sequential <code>P=/tmp; P=/etc</code> overwrites cleanly; <code>if</code>/<code>case</code>/<code>for</code>/<code>while</code> set <code>branching=true</code> so conflicting values degrade to <code>dyn</code>.</li>
+              <li><strong>Brace-bomb DoS guard:</strong> &gt;8 braces with commas or 4+ digit ranges skip expansion &rarr; <code>dyn</code>.</li>
+              <li><strong>Script inspection:</strong> local <code>#!...sh</code> files &le;1 MB are read &amp; parsed once (<code>visited</code> set prevents cycles).</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>validation-hook &middot; shell.go</span>
+        <span>6 / 11</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 7: RULES, TAINT & PATHS -->
+    <section class="slide">
+      <div class="kicker">02 &nbsp;|&nbsp; How the Code Works</div>
+      <h2>Rule Dispatch, Taint Propagation &amp; Path Normalization</h2>
+      <div class="body-area">
+        <div class="grid-2-right">
+          <div class="card" style="display:flex; flex-direction:column; justify-content:center;">
+            <h3 class="c-navy" style="margin-bottom:10px;">7 Dispatched Rule Families (<code>rules.go</code>)</h3>
+            <div class="domain-row"><div class="domain-k">Code Execution</div><div class="domain-v">sh/bash/zsh, eval/source, python/node/perl/ruby/php</div></div>
+            <div class="domain-row"><div class="domain-k">Runners &amp; Fleet</div><div class="domain-v">xargs, find, ssh, su, tmux, screen, ansible, salt, pdsh</div></div>
+            <div class="domain-row"><div class="domain-k">Cloud &amp; IaC</div><div class="domain-v">kubectl/helm/flux/argocd, terraform/terragrunt, aws/gcloud/az</div></div>
+            <div class="domain-row"><div class="domain-k">Containers</div><div class="domain-v">docker/podman/nerdctl/ctr/crictl (privileged, host mounts)</div></div>
+            <div class="domain-row"><div class="domain-k">Datastores</div><div class="domain-v">psql/mysql/mongosh/sqlite3, redis, rabbitmq, etcd, vault, kafka</div></div>
+            <div class="domain-row"><div class="domain-k">Git &amp; GitHub</div><div class="domain-v">force-push shared branches, <code>-c</code> injection, <code>gh api</code>/repo/pr</div></div>
+            <div class="domain-row"><div class="domain-k">Network &amp; OS</div><div class="domain-v">curl/wget/nc/scp/rsync, rm/dd/chmod/mv, disks, firewall, logs</div></div>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:16px;">
+            <div class="card white" style="flex:1;">
+              <h3 class="c-crimson">Multi-Step Taint Tracking</h3>
+              <ul class="clean">
+                <li><strong>Sources:</strong> <code>~/.aws</code>, <code>~/.ssh</code>, <code>~/.kube</code>, <code>.env</code>, <code>*.pem</code>, <code>printenv</code>, <code>vault</code>/<code>aws</code>/<code>gh</code> secrets, <code>curl</code>/<code>wget</code> downloads.</li>
+                <li><strong>Propagation:</strong> pipes (<code>input</code>), variables (<code>secretVars</code>), temp files (<code>secretFiles</code> via <code>cp</code>/<code>mv</code>/<code>tee</code>/<code>&gt;</code>).</li>
+                <li><strong>Sinks:</strong> <code>curl</code>/<code>wget</code>/<code>nc</code>/<code>ssh</code>/<code>scp</code>/<code>dig</code> exfil &rarr; <code>Deny</code>; fetched &rarr; shell/exec &rarr; <code>Deny</code>.</li>
+              </ul>
+            </div>
+
+            <div class="card white" style="flex:1;">
+              <h3 class="c-teal">Path &amp; Symlink Engine (<code>paths.go</code>)</h3>
+              <ul class="clean">
+                <li>Lowercases for macOS, strips <code>/private/{etc,tmp,var}</code>, resolves symlinks for existing paths &amp; parents.</li>
+                <li>Guards system dirs, top-level <code>$HOME</code>, <code>cwd</code> ancestors, dotfile globs (<code>~/.aw*</code>), startup &amp; hook files.</li>
+                <li><code>within(own, p)</code> blocks moving or chmodding parent dirs of the hook binary or blocklist.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>validation-hook &middot; rules.go &amp; paths.go</span>
+        <span>7 / 11</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 8: HARDENING & TESTS -->
+    <section class="slide">
+      <div class="kicker">02 &nbsp;|&nbsp; Verification &amp; Hardening</div>
+      <h2>Security Audit Fixes Closed 19 Verified Bypasses</h2>
+      <div class="body-area">
+        <div class="grid-2-wide">
+          <div class="card white" style="display:flex; flex-direction:column;">
+            <h3 class="c-navy" style="margin-bottom:14px;">Regression Fixes Added by Category</h3>
+            <div class="chart-box">
+              <div class="bar-row"><div class="bar-lbl">Flag / Arg Parsing</div><div class="bar-track"><div class="bar-fill" style="width:88%"></div></div><div class="bar-val">8</div></div>
+              <div class="bar-row"><div class="bar-lbl">Launchers &amp; SQLite</div><div class="bar-track"><div class="bar-fill" style="width:44%"></div></div><div class="bar-val">4</div></div>
+              <div class="bar-row"><div class="bar-lbl">Taint &amp; Subshell State</div><div class="bar-track"><div class="bar-fill" style="width:44%"></div></div><div class="bar-val">4</div></div>
+              <div class="bar-row"><div class="bar-lbl">Self-Protect &amp; Globs</div><div class="bar-track"><div class="bar-fill" style="width:44%"></div></div><div class="bar-val">4</div></div>
+              <div class="bar-row"><div class="bar-lbl">Env &amp; Blocklist Scope</div><div class="bar-track"><div class="bar-fill" style="width:33%"></div></div><div class="bar-val">3</div></div>
+            </div>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:16px;">
+            <div class="card" style="flex:1;">
+              <h3 class="c-emerald">Automated Test Suite</h3>
+              <ul class="clean">
+                <li><strong>9 / 9</strong> Go test suites pass in <strong>0.85s</strong>.</li>
+                <li><code>TestProbes</code>: 175+ allow / ask / deny vectors.</li>
+                <li><code>TestHeldout</code> + <code>TestCorpus</code> + <code>FuzzCheck</code>.</li>
+                <li>Live symlink &amp; parent-dir self-protection tests.</li>
+              </ul>
+            </div>
+
+            <div class="card white" style="flex:1;">
+              <h3 class="c-navy">Notable Bypasses Eliminated</h3>
+              <ul class="clean">
+                <li>Attached flags: <code>python3 -c'...'</code>, <code>git -c...</code></li>
+                <li>Subshell leak: <code>(cd /tmp); rm -rfv *</code></li>
+                <li>Var/file exfil: <code>S=$(cat ~/.aws/...); curl</code></li>
+                <li>Staging downgrade: <code>ssh staging@10.0.0.1</code></li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>validation-hook &middot; go test -v ./... PASS</span>
+        <span>8 / 11</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 9: FAILURE MODES & WEAKNESSES -->
+    <section class="slide">
+      <div class="kicker">03 &nbsp;|&nbsp; Failure Modes &amp; Weaknesses</div>
+      <h2>Residual Security Gaps &amp; Operational Failure Modes</h2>
+      <div class="body-area" style="justify-content:center;">
+        <table class="risk">
+          <thead>
+            <tr>
+              <th style="width:23%">Failure Mode / Weakness</th>
+              <th style="width:34%">Mechanism</th>
+              <th style="width:33%">Impact / Blast Radius</th>
+              <th style="width:10%; text-align:center;">Sev</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Static analysis ceiling</strong><br/><span style="color:var(--slate-500); font-size:11.5px;">(dynamic / build tools)</span></td>
+              <td><code>make</code>, <code>go run</code>, <code>npm</code> scripts, or opaque Python/JS files run arbitrary code outside shell AST inspection.</td>
+              <td>Destructive actions hidden inside project scripts bypass shell-level rules.</td>
+              <td style="text-align:center;"><span class="sev high">HIGH</span></td>
+            </tr>
+            <tr>
+              <td><strong>Non-shell agent tools</strong><br/><span style="color:var(--slate-500); font-size:11.5px;">(Write / Edit / MCP)</span></td>
+              <td>Hook only gates <code>beforeShellExecution</code>; file-editing and MCP tools do not invoke it.</td>
+              <td>Agent could modify <code>hooks.json</code> or scripts via Write tool unless <code>preToolUse</code> is also gated.</td>
+              <td style="text-align:center;"><span class="sev high">HIGH</span></td>
+            </tr>
+            <tr>
+              <td><strong>Zsh vs. Bash grammar</strong><br/><span style="color:var(--slate-500); font-size:11.5px;">(macOS shell mismatch)</span></td>
+              <td><code>parse()</code> uses <code>LangBash</code> while Cursor runs <code>zsh</code> (<code>=(cmd)</code>, <code>for x (a b)</code>, <code>zf_rm</code>, <code>print</code>).</td>
+              <td>Valid zsh fails closed (false deny); zsh-only builtins are unmodeled (false allow).</td>
+              <td style="text-align:center;"><span class="sev med">MED</span></td>
+            </tr>
+            <tr>
+              <td><strong><code>failClosed</code> availability</strong><br/><span style="color:var(--slate-500); font-size:11.5px;">(operational footgun)</span></td>
+              <td>Moving/deleting the binary or blocklist, or &gt;5s execution, blocks every shell command.</td>
+              <td>Total developer workflow outage until <code>~/.cursor/hooks.json</code> is repaired.</td>
+              <td style="text-align:center;"><span class="sev med">MED</span></td>
+            </tr>
+            <tr>
+              <td><strong>Rigid blocklist &amp; regex</strong><br/><span style="color:var(--slate-500); font-size:11.5px;">(inline interpreter code)</span></td>
+              <td><code>p.argv</code> matches exact full argv; <code>codeRisky</code> uses regexes over inline Python/JS/Perl.</td>
+              <td>Adding <code>-v</code> misses blocklist; obfuscated inline Python/Node can evade regex.</td>
+              <td style="text-align:center;"><span class="sev med">MED</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-footer">
+        <span>validation-hook &middot; Threat model boundaries</span>
+        <span>9 / 11</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 10: IMPROVEMENT ROADMAP -->
+    <section class="slide">
+      <div class="kicker">03 &nbsp;|&nbsp; Areas for Improvement</div>
+      <h2>Prioritized Engineering Roadmap</h2>
+      <div class="body-area">
+        <div class="grid-3" style="flex:1;">
+          <div class="card">
+            <span class="tag bg-crimson">NOW &middot; P0</span>
+            <h3 style="font-size:16px; margin-bottom:10px;">Close Active Gaps</h3>
+            <ul class="clean" style="gap:10px;">
+              <li>Add a <code>preToolUse</code> hook to protect <code>hooks.json</code>, blocklist &amp; <code>~/.claude</code> from Write/Edit tools.</li>
+              <li>Emit structured JSONL audit logs (rule, verdict, latency, cwd) to tune false positives.</li>
+              <li>Install binary + blocklist to a stable path (<code>~/.local/share/validation-hook/</code>) outside active workspaces.</li>
+              <li>Add zsh pre-normalization or fallback parser for macOS zsh syntax.</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <span class="tag bg-amber">NEXT &middot; P1</span>
+            <h3 style="font-size:16px; margin-bottom:10px;">Policy &amp; Maintainability</h3>
+            <ul class="clean" style="gap:10px;">
+              <li>Externalize org-specific rules &amp; env tokens into a versioned YAML policy file.</li>
+              <li>Upgrade blocklist from exact <code>argv</code> match to prefix / flag-insensitive AST patterns.</li>
+              <li>Gate <code>curl</code>/<code>wget</code> POST/GraphQL mutations &amp; <code>gh api</code> writes targeting production hosts.</li>
+              <li>Support per-project allowlists for safe build/test runners without weakening global defaults.</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <span class="tag bg-teal">LATER &middot; P2</span>
+            <h3 style="font-size:16px; margin-bottom:10px;">Defense Beyond Parsing</h3>
+            <ul class="clean" style="gap:10px;">
+              <li>Pair hook with OS-level sandboxing (macOS Seatbelt / Linux Landlock / containers) for opaque scripts.</li>
+              <li>Run continuous Go fuzzing + adversarial red-team corpus in CI on every PR.</li>
+              <li>Evaluate <code>--block-dynamic</code> strict mode once audit telemetry confirms low <code>ask</code> noise.</li>
+              <li>Distribute signed binaries via internal Homebrew tap for team-wide rollout.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>validation-hook &middot; Improvement roadmap</span>
+        <span>10 / 11</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 11: CLOSING -->
+    <section class="slide dark">
+      <div class="kicker">Summary &nbsp;|&nbsp; Key Takeaways</div>
+      <h2>Strong AST Guardrail — Best Paired with Sandboxing</h2>
+      <div class="body-area" style="justify-content:center; gap:18px;">
+        <div class="dark-card">
+          <span class="badge bg-teal">1</span>
+          <div>
+            <h3>Fast, Deterministic First Line of Defense</h3>
+            <p>AST parsing + static unfolding + multi-step taint tracking catches agent mistakes &amp; prompt-injected exfiltration in &lt;10ms with zero external runtime dependencies.</p>
+          </div>
+        </div>
+
+        <div class="dark-card">
+          <span class="badge bg-teal">2</span>
+          <div>
+            <h3>Hardened &amp; Live in <code>~/.cursor/hooks.json</code></h3>
+            <p>19 verified bypasses fixed, 9/9 test suites passing (0.85s), and registered fail-closed with a 5s timeout across all shell commands.</p>
+          </div>
+        </div>
+
+        <div class="dark-card">
+          <span class="badge bg-teal">3</span>
+          <div>
+            <h3>Next Highest-Leverage Step</h3>
+            <p>Extend protection to <code>preToolUse</code> (Write/Edit), add JSONL audit logging, and relocate the binary to a stable path outside active workspaces.</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>validation-hook &middot; Press G for slide grid &middot; Cmd+P to export PDF</span>
+        <span>11 / 11</span>
+      </div>
+    </section>
+
+  </main>
+
+  <nav class="controls" aria-label="Slide navigation">
+    <button id="prevBtn" title="Previous (Left Arrow)">&larr; Prev</button>
+    <span id="counter">1 / 11</span>
+    <button id="nextBtn" title="Next (Right Arrow / Space)">Next &rarr;</button>
+    <button id="gridBtn" title="Toggle Slide Grid (G)">Grid</button>
+    <button id="printBtn" title="Print / Save PDF">PDF</button>
+  </nav>
+
+  <script>
+    const slides = Array.from(document.querySelectorAll('.slide'));
+    const counter = document.getElementById('counter');
+    const progress = document.getElementById('progress');
+    let current = 0;
+
+    function show(idx) {
+      current = Math.max(0, Math.min(slides.length - 1, idx));
+      slides.forEach((s, i) => s.classList.toggle('active', i === current));
+      counter.textContent = `${current + 1} / ${slides.length}`;
+      progress.style.width = `${((current + 1) / slides.length) * 100}%`;
+      history.replaceState(null, '', `#${current + 1}`);
+    }
+
+    const hashIdx = parseInt(location.hash.replace('#', ''), 10);
+    if (hashIdx >= 1 && hashIdx <= slides.length) current = hashIdx - 1;
+    show(current);
+
+    document.getElementById('prevBtn').onclick = () => show(current - 1);
+    document.getElementById('nextBtn').onclick = () => show(current + 1);
+    document.getElementById('gridBtn').onclick = () => document.body.classList.toggle('overview');
+    document.getElementById('printBtn').onclick = () => window.print();
+
+    slides.forEach((s, i) => {
+      s.addEventListener('click', () => {
+        if (document.body.classList.contains('overview')) {
+          document.body.classList.remove('overview');
+          show(i);
+        }
+      });
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
+        if (!document.body.classList.contains('overview')) { e.preventDefault(); show(current + 1); }
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        if (!document.body.classList.contains('overview')) { e.preventDefault(); show(current - 1); }
+      } else if (e.key === 'Home') { show(0); }
+      else if (e.key === 'End') { show(slides.length - 1); }
+      else if (e.key.toLowerCase() === 'g') { document.body.classList.toggle('overview'); }
+      else if (e.key.toLowerCase() === 'f') {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+        else document.exitFullscreen?.();
+      }
+    });
+  </script>
+</body>
+</html>
