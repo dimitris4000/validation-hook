@@ -104,11 +104,11 @@ jobs:
         run: |
           git log --all --oneline >/dev/null
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-            -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 \
-            git --log-opts="--all --full-history -m" --redact /repo
+            -v "$PWD:/repo:ro" -w /repo ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git --config .gitleaks.toml --log-opts="--all --full-history -m" --redact .
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-            -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 \
-            dir --redact /repo
+            -v "$PWD:/repo:ro" -w /repo ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            dir --config .gitleaks.toml --redact .
   release-config:
     name: GoReleaser snapshot
     runs-on: ubuntu-latest
