@@ -478,13 +478,13 @@
         <div class="kicker">Architecture, Code Walkthrough &amp; Security Review</div>
         <h1>Shell Command Validation Hook</h1>
         <p class="subtitle">
-          Deterministic AST-based security gating for AI agent terminal execution:
+          An experimental AST-based guardrail for AI agent terminal execution:
           how the solution works, how the Go code operates, and where risks &amp; improvements remain.
         </p>
         <div class="pill-row">
           <span class="pill teal">Cursor beforeShellExecution</span>
           <span class="pill">Go 1.27 + mvdan.cc/sh/v3</span>
-          <span class="pill">Fail-Closed &middot; 5s Timeout</span>
+          <span class="pill">Experimental &middot; Defense in depth</span>
         </div>
       </div>
       <div class="slide-footer">
@@ -496,13 +496,13 @@
     <!-- SLIDE 2: SOLUTION OVERVIEW -->
     <section class="slide">
       <div class="kicker">01 &nbsp;|&nbsp; The Solution</div>
-      <h2>Deterministic Pre-Execution Gate for Agent Shell Commands</h2>
+      <h2>Pre-Execution Guardrail for Agent Shell Commands</h2>
       <div class="body-area">
         <div class="grid-4">
-          <div class="card kpi"><div class="num c-teal">&lt;10 ms</div><div class="lbl">Median check latency</div></div>
-          <div class="card kpi"><div class="num c-navy">0</div><div class="lbl">External runtime deps</div></div>
-          <div class="card kpi"><div class="num c-teal">100%</div><div class="lbl">Commands inspected</div></div>
-          <div class="card kpi"><div class="num c-crimson">Fail-Closed</div><div class="lbl">Crash / timeout blocks</div></div>
+          <div class="card kpi"><div class="num c-teal">AST</div><div class="lbl">Static shell analysis</div></div>
+          <div class="card kpi"><div class="num c-navy">JSON</div><div class="lbl">Hook wire protocol</div></div>
+          <div class="card kpi"><div class="num c-teal">Bash</div><div class="lbl">Supported grammar</div></div>
+          <div class="card kpi"><div class="num c-crimson">Partial</div><div class="lbl">Security coverage</div></div>
         </div>
 
         <div class="grid-3" style="flex: 1;">
@@ -513,7 +513,7 @@
                 <h3 class="c-emerald">ALLOW</h3>
               </div>
               <p style="font-size:13px; color:var(--slate-700); line-height:1.45;">
-                Read-only inspection, local builds, unit tests, <code>git status</code>/<code>diff</code>, and <code>--dry-run</code> commands.
+                No applicable blocking finding. Unsupported commands may also be allowed. An allow verdict does not prove safety.
               </p>
             </div>
             <p style="font-size:11.5px; color:var(--slate-500); font-style:italic; margin-top:10px;">
@@ -528,7 +528,7 @@
                 <h3 class="c-amber">ASK</h3>
               </div>
               <p style="font-size:13px; color:var(--slate-700); line-height:1.45;">
-                Explicitly staging-targeted mutations, dynamic runtime commands, or risky local workspace changes.
+                Modeled staging mutations, explicit dynamic findings, or risky local changes that require approval.
               </p>
             </div>
             <p style="font-size:11.5px; color:var(--slate-500); font-style:italic; margin-top:10px;">
@@ -543,7 +543,7 @@
                 <h3 class="c-crimson">DENY</h3>
               </div>
               <p style="font-size:13px; color:var(--slate-700); line-height:1.45;">
-                Production or unknown-env destruction, credential exfiltration, reverse shells, and hook self-tampering.
+                Recognized prohibited operations or analysis errors, including destructive mutations and hook tampering.
               </p>
             </div>
             <p style="font-size:11.5px; color:var(--slate-500); font-style:italic; margin-top:10px;">
@@ -605,11 +605,11 @@ stdout: {"permission": "deny",
           </div>
 
           <div class="card white">
-            <h3 class="c-crimson">Fail-Closed Safety Guarantees</h3>
+            <h3 class="c-crimson">Fail-Closed Error Handling</h3>
             <ul class="clean">
-              <li><strong>Panic recovery:</strong> <code>defer recover()</code> converts internal rule bugs into <code>deny</code>.</li>
-              <li><strong>Config errors:</strong> missing/empty blocklist or malformed stdin JSON returns <code>deny</code>.</li>
-              <li><strong>Runner guard:</strong> <code>failClosed: true</code> in <code>~/.cursor/hooks.json</code> blocks on crash, OOM, or 5s timeout.</li>
+              <li><strong>Panic recovery:</strong> <code>defer recover()</code> converts recoverable panics into <code>deny</code>.</li>
+              <li><strong>Config errors:</strong> missing/empty blocklist, invalid JSON, blank command or input over 1 MiB returns <code>deny</code>.</li>
+              <li><strong>Runner guard:</strong> <code>failClosed: true</code> in <code>~/.cursor/hooks.json</code> must be verified in the target runner to block crashes or timeouts.</li>
             </ul>
           </div>
         </div>
@@ -640,24 +640,24 @@ stdout: {"permission": "deny",
             <ul class="clean">
               <li>Loaded from <code>--blocklist</code> / <code>$BLOCKLIST_FILE</code> (<code>.txt</code> or <code>.tsv</code>).</li>
               <li>Indexes both whitespace-normalized lines and peeled simple <code>argv</code>.</li>
-              <li>Compound staging + blocklist commands still enforce <code>deny</code>.</li>
+              <li>Blocklist matches are subject to environment-aware staging logic.</li>
             </ul>
           </div>
 
           <div class="card">
             <div class="card-head"><span class="badge bg-amber">3</span><h3>Environment-Aware Policy</h3></div>
             <ul class="clean">
-              <li>Production named anywhere &rarr; <code>deny</code>; unknown target &rarr; <code>deny</code>.</li>
+              <li>Modeled production or unknown-target mutations &rarr; <code>deny</code>.</li>
               <li>Explicit staging selector (<code>--context</code>, <code>AWS_PROFILE</code>, host) &rarr; <code>ask</code>.</li>
-              <li>Prevents accidental prod damage when default context is active.</li>
+              <li>Staging names are heuristics, not verified resource identities.</li>
             </ul>
           </div>
 
           <div class="card">
             <div class="card-head"><span class="badge bg-crimson">4</span><h3>Self-Protection &amp; Taint Tracking</h3></div>
             <ul class="clean">
-              <li>Blocks writes, moves, deletes, and <code>chmod</code> on binary, blocklist, and parent dirs.</li>
-              <li>Resolves symlinks; protects <code>~/.cursor/hooks*</code> and <code>~/.claude/settings*</code>.</li>
+              <li>Checks modeled mutations of the binary, blocklist, and known parent directories.</li>
+              <li>Checks lexical and resolved paths, including effective copy destinations.</li>
               <li>Tracks credential &amp; network taint across pipes, variables, and temp files.</li>
             </ul>
           </div>
@@ -672,32 +672,32 @@ stdout: {"permission": "deny",
     <!-- SLIDE 5: CODE ARCHITECTURE -->
     <section class="slide">
       <div class="kicker">02 &nbsp;|&nbsp; How the Code Works</div>
-      <h2>Single-Package Go Architecture (5 Core Files, ~2.4k LOC)</h2>
+      <h2>Single-Package Go Architecture (5 Core Files)</h2>
       <div class="body-area">
         <div class="mod-list">
           <div class="mod-row">
             <div class="mod-file bg-navy">main.go</div>
-            <div><div class="mod-role">CLI &amp; Hook I/O</div><div class="mod-loc">~160 LOC</div></div>
-            <div class="mod-desc">Flags (<code>--blocklist</code>, <code>--cmd</code>, <code>--check-file</code>, <code>--block-dynamic</code>), panic recovery, JSON stdin/stdout, batch stats runner.</div>
+            <div><div class="mod-role">CLI &amp; Hook I/O</div><div class="mod-loc">Entry point</div></div>
+            <div class="mod-desc">Flags (<code>--blocklist</code>, <code>--cmd</code>, <code>--check-file</code>, <code>--block-dynamic</code>), panic recovery, bounded JSON validation, batch stats runner.</div>
           </div>
           <div class="mod-row">
             <div class="mod-file bg-teal">policy.go</div>
-            <div><div class="mod-role">Policy &amp; Blocklist</div><div class="mod-loc">~165 LOC</div></div>
+            <div><div class="mod-role">Policy &amp; Blocklist</div><div class="mod-loc">Verdicts</div></div>
             <div class="mod-desc"><code>Level</code> (Allow/Ask/Deny), <code>Finding</code>, blocklist indexing (raw + peeled argv), <code>environment()</code> classifier, <code>parse()</code>.</div>
           </div>
           <div class="mod-row">
             <div class="mod-file bg-teal">shell.go</div>
-            <div><div class="mod-role">AST Evaluator</div><div class="mod-loc">~780 LOC</div></div>
+            <div><div class="mod-role">AST Evaluator</div><div class="mod-loc">Shell state</div></div>
             <div class="mod-desc">Recursive AST walker, static expansion (<code>echo</code>/<code>printf</code>/<code>base64</code>/<code>xxd</code>/<code>rev</code>), wrapper peeling, taint &amp; subshell state.</div>
           </div>
           <div class="mod-row">
             <div class="mod-file bg-amber">rules.go</div>
-            <div><div class="mod-role">Domain Rules</div><div class="mod-loc">~1,360 LOC</div></div>
+            <div><div class="mod-role">Domain Rules</div><div class="mod-loc">Tool handlers</div></div>
             <div class="mod-desc">Per-tool rule handlers across shells, interpreters, runners, K8s/IaC/cloud/containers, DBs, git/gh, network, and OS.</div>
           </div>
           <div class="mod-row">
             <div class="mod-file bg-crimson">paths.go</div>
-            <div><div class="mod-role">Path &amp; Filesystem</div><div class="mod-loc">~225 LOC</div></div>
+            <div><div class="mod-role">Path &amp; Filesystem</div><div class="mod-loc">Path checks</div></div>
             <div class="mod-desc">Case &amp; macOS <code>/private</code> normalization, symlink resolution, sensitive/system/hook path regexes, <code>remove()</code> &amp; <code>write()</code>.</div>
           </div>
         </div>
@@ -721,7 +721,7 @@ stdout: {"permission": "deny",
             </div>
             <div class="vpipe-item">
               <span class="badge bg-teal">2</span>
-              <div><div class="t">Walk Statements</div><div class="d">Pipes thread <code>input{static, fetched, secret, shell}</code>; subshells isolate via <code>e.sub()</code>.</div></div>
+              <div><div class="t">Walk Statements</div><div class="d">Pipes propagate <code>input</code> taint. Substitutions, subshells, pipelines and background jobs isolate shell state.</div></div>
             </div>
             <div class="vpipe-item">
               <span class="badge bg-teal">3</span>
@@ -740,8 +740,8 @@ stdout: {"permission": "deny",
           <div class="card" style="display:flex; flex-direction:column; justify-content:center;">
             <h3 class="c-navy" style="font-size:16px; margin-bottom:12px;">Key Evaluator Invariants</h3>
             <ul class="clean" style="gap:11px;">
-              <li><strong>Unknown sentinel (<code>dyn</code>):</strong> survives expansion &amp; nested re-parsing so runtime args trigger <code>Ask</code> (or <code>Deny</code> with <code>--block-dynamic</code>).</li>
-              <li><strong>Branch vs. linear vars:</strong> sequential <code>P=/tmp; P=/etc</code> overwrites cleanly; <code>if</code>/<code>case</code>/<code>for</code>/<code>while</code> set <code>branching=true</code> so conflicting values degrade to <code>dyn</code>.</li>
+              <li><strong>Unknown sentinel (<code>dyn</code>):</strong> explicit dynamic findings trigger <code>Ask</code> (or <code>Deny</code> with <code>--block-dynamic</code>); other unknown operations may allow.</li>
+              <li><strong>Branch vs. linear vars:</strong> branches merge conflicting variables to <code>dyn</code>. Ambiguous working directories deny recognized relative mutations.</li>
               <li><strong>Brace-bomb DoS guard:</strong> &gt;8 braces with commas or 4+ digit ranges skip expansion &rarr; <code>dyn</code>.</li>
               <li><strong>Script inspection:</strong> local <code>#!...sh</code> files &le;1 MB are read &amp; parsed once (<code>visited</code> set prevents cycles).</li>
             </ul>
@@ -801,33 +801,33 @@ stdout: {"permission": "deny",
     <!-- SLIDE 8: HARDENING & TESTS -->
     <section class="slide">
       <div class="kicker">02 &nbsp;|&nbsp; Verification &amp; Hardening</div>
-      <h2>Security Audit Fixes Closed 19 Verified Bypasses</h2>
+      <h2>Security Regression Coverage</h2>
       <div class="body-area">
         <div class="grid-2-wide">
           <div class="card white" style="display:flex; flex-direction:column;">
-            <h3 class="c-navy" style="margin-bottom:14px;">Regression Fixes Added by Category</h3>
-            <div class="chart-box">
-              <div class="bar-row"><div class="bar-lbl">Flag / Arg Parsing</div><div class="bar-track"><div class="bar-fill" style="width:88%"></div></div><div class="bar-val">8</div></div>
-              <div class="bar-row"><div class="bar-lbl">Launchers &amp; SQLite</div><div class="bar-track"><div class="bar-fill" style="width:44%"></div></div><div class="bar-val">4</div></div>
-              <div class="bar-row"><div class="bar-lbl">Taint &amp; Subshell State</div><div class="bar-track"><div class="bar-fill" style="width:44%"></div></div><div class="bar-val">4</div></div>
-              <div class="bar-row"><div class="bar-lbl">Self-Protect &amp; Globs</div><div class="bar-track"><div class="bar-fill" style="width:44%"></div></div><div class="bar-val">4</div></div>
-              <div class="bar-row"><div class="bar-lbl">Env &amp; Blocklist Scope</div><div class="bar-track"><div class="bar-fill" style="width:33%"></div></div><div class="bar-val">3</div></div>
-            </div>
+            <h3 class="c-navy" style="margin-bottom:14px;">Regression Test Areas</h3>
+            <ul class="clean" style="gap:16px;">
+              <li><strong>Argument parsing:</strong> attached flags and tool-specific options.</li>
+              <li><strong>Shell state:</strong> substitutions, branches, pipelines, and unchecked directory changes.</li>
+              <li><strong>Hook input:</strong> missing, malformed, and oversized JSON.</li>
+              <li><strong>File protection:</strong> symlinks, directory destinations, and parent directories.</li>
+              <li><strong>Policy:</strong> corpus and held-out examples, staging logic, and dynamic-mode limitations.</li>
+            </ul>
           </div>
 
           <div style="display:flex; flex-direction:column; gap:16px;">
             <div class="card" style="flex:1;">
               <h3 class="c-emerald">Automated Test Suite</h3>
               <ul class="clean">
-                <li><strong>9 / 9</strong> Go test suites pass in <strong>0.85s</strong>.</li>
-                <li><code>TestProbes</code>: 175+ allow / ask / deny vectors.</li>
+                <li>Run <code>go test -v ./...</code> on the declared dependencies.</li>
+                <li><code>TestProbes</code>: rules-only allow / ask / deny vectors.</li>
                 <li><code>TestHeldout</code> + <code>TestCorpus</code> + <code>FuzzCheck</code>.</li>
-                <li>Live symlink &amp; parent-dir self-protection tests.</li>
+                <li>Wire validation, shell state and effective-path protection tests.</li>
               </ul>
             </div>
 
             <div class="card white" style="flex:1;">
-              <h3 class="c-navy">Notable Bypasses Eliminated</h3>
+              <h3 class="c-navy">Selected Regression Cases</h3>
               <ul class="clean">
                 <li>Attached flags: <code>python3 -c'...'</code>, <code>git -c...</code></li>
                 <li>Subshell leak: <code>(cd /tmp); rm -rfv *</code></li>
@@ -839,7 +839,7 @@ stdout: {"permission": "deny",
         </div>
       </div>
       <div class="slide-footer">
-        <span>validation-hook &middot; go test -v ./... PASS</span>
+        <span>validation-hook &middot; main_test.go and testdata/</span>
         <span>8 / 11</span>
       </div>
     </section>
@@ -867,26 +867,26 @@ stdout: {"permission": "deny",
             </tr>
             <tr>
               <td><strong>Non-shell agent tools</strong><br/><span style="color:var(--slate-500); font-size:11.5px;">(Write / Edit / MCP)</span></td>
-              <td>Hook only gates <code>beforeShellExecution</code>; file-editing and MCP tools do not invoke it.</td>
+              <td>The hook receives only <code>beforeShellExecution</code> events. Other tools need independent controls.</td>
               <td>Agent could modify <code>hooks.json</code> or scripts via Write tool unless <code>preToolUse</code> is also gated.</td>
               <td style="text-align:center;"><span class="sev high">HIGH</span></td>
             </tr>
             <tr>
               <td><strong>Zsh vs. Bash grammar</strong><br/><span style="color:var(--slate-500); font-size:11.5px;">(macOS shell mismatch)</span></td>
-              <td><code>parse()</code> uses <code>LangBash</code> while Cursor runs <code>zsh</code> (<code>=(cmd)</code>, <code>for x (a b)</code>, <code>zf_rm</code>, <code>print</code>).</td>
+              <td><code>parse()</code> uses <code>LangBash</code> while a runner may use <code>zsh</code> (<code>=(cmd)</code>, <code>for x (a b)</code>, <code>zf_rm</code>, <code>print</code>).</td>
               <td>Valid zsh fails closed (false deny); zsh-only builtins are unmodeled (false allow).</td>
               <td style="text-align:center;"><span class="sev med">MED</span></td>
             </tr>
             <tr>
               <td><strong><code>failClosed</code> availability</strong><br/><span style="color:var(--slate-500); font-size:11.5px;">(operational footgun)</span></td>
-              <td>Moving/deleting the binary or blocklist, or &gt;5s execution, blocks every shell command.</td>
-              <td>Total developer workflow outage until <code>~/.cursor/hooks.json</code> is repaired.</td>
+              <td>A correctly configured runner can block hook failures and timeouts.</td>
+              <td>Shell workflows may become unavailable until the installation is repaired.</td>
               <td style="text-align:center;"><span class="sev med">MED</span></td>
             </tr>
             <tr>
-              <td><strong>Rigid blocklist &amp; regex</strong><br/><span style="color:var(--slate-500); font-size:11.5px;">(inline interpreter code)</span></td>
-              <td><code>p.argv</code> matches exact full argv; <code>codeRisky</code> uses regexes over inline Python/JS/Perl.</td>
-              <td>Adding <code>-v</code> misses blocklist; obfuscated inline Python/Node can evade regex.</td>
+              <td><strong>Strict dynamic mode is partial</strong><br/><span style="color:var(--slate-500); font-size:11.5px;">(unsupported operations)</span></td>
+              <td><code>--block-dynamic</code> escalates only explicit dynamic findings.</td>
+              <td>Unknown tools, opaque scripts and some runtime destinations may still allow.</td>
               <td style="text-align:center;"><span class="sev med">MED</span></td>
             </tr>
           </tbody>
@@ -906,12 +906,12 @@ stdout: {"permission": "deny",
         <div class="grid-3" style="flex:1;">
           <div class="card">
             <span class="tag bg-crimson">NOW &middot; P0</span>
-            <h3 style="font-size:16px; margin-bottom:10px;">Close Active Gaps</h3>
+            <h3 style="font-size:16px; margin-bottom:10px;">Before Public Release</h3>
             <ul class="clean" style="gap:10px;">
-              <li>Add a <code>preToolUse</code> hook to protect <code>hooks.json</code>, blocklist &amp; <code>~/.claude</code> from Write/Edit tools.</li>
-              <li>Emit structured JSONL audit logs (rule, verdict, latency, cwd) to tune false positives.</li>
-              <li>Install binary + blocklist to a stable path (<code>~/.local/share/validation-hook/</code>) outside active workspaces.</li>
-              <li>Add zsh pre-normalization or fallback parser for macOS zsh syntax.</li>
+              <li>Confirm publication rights and verify sanitized remote history.</li>
+              <li>Review exact-version CI, vulnerability reporting and draft release artifacts.</li>
+              <li>Install the binary and configuration outside agent-writable workspaces.</li>
+              <li>Verify fail-closed behavior on the intended runner.</li>
             </ul>
           </div>
 
@@ -932,8 +932,8 @@ stdout: {"permission": "deny",
             <ul class="clean" style="gap:10px;">
               <li>Pair hook with OS-level sandboxing (macOS Seatbelt / Linux Landlock / containers) for opaque scripts.</li>
               <li>Run continuous Go fuzzing + adversarial red-team corpus in CI on every PR.</li>
-              <li>Evaluate <code>--block-dynamic</code> strict mode once audit telemetry confirms low <code>ask</code> noise.</li>
-              <li>Distribute signed binaries via internal Homebrew tap for team-wide rollout.</li>
+              <li>Extend policy to independently enforced allowlists and additional runner tools.</li>
+              <li>Add signed release assets and software bills of materials.</li>
             </ul>
           </div>
         </div>
@@ -947,29 +947,29 @@ stdout: {"permission": "deny",
     <!-- SLIDE 11: CLOSING -->
     <section class="slide dark">
       <div class="kicker">Summary &nbsp;|&nbsp; Key Takeaways</div>
-      <h2>Strong AST Guardrail — Best Paired with Sandboxing</h2>
+      <h2>AST Guardrail with Independent Sandboxing</h2>
       <div class="body-area" style="justify-content:center; gap:18px;">
         <div class="dark-card">
           <span class="badge bg-teal">1</span>
           <div>
-            <h3>Fast, Deterministic First Line of Defense</h3>
-            <p>AST parsing + static unfolding + multi-step taint tracking catches agent mistakes &amp; prompt-injected exfiltration in &lt;10ms with zero external runtime dependencies.</p>
+            <h3>Deterministic Shell Analysis</h3>
+            <p>AST parsing, static unfolding and taint tracking help detect risky operations before execution. Unrecognized operations may still be allowed.</p>
           </div>
         </div>
 
         <div class="dark-card">
           <span class="badge bg-teal">2</span>
           <div>
-            <h3>Hardened &amp; Live in <code>~/.cursor/hooks.json</code></h3>
-            <p>19 verified bypasses fixed, 9/9 test suites passing (0.85s), and registered fail-closed with a 5s timeout across all shell commands.</p>
+            <h3>Verification Before Release</h3>
+            <p>Test the declared dependencies and verify the runner integration. CI includes static analysis, dependency and secret scans, plus draft release packaging.</p>
           </div>
         </div>
 
         <div class="dark-card">
           <span class="badge bg-teal">3</span>
           <div>
-            <h3>Next Highest-Leverage Step</h3>
-            <p>Extend protection to <code>preToolUse</code> (Write/Edit), add JSONL audit logging, and relocate the binary to a stable path outside active workspaces.</p>
+            <h3>Independent Security Controls</h3>
+            <p>Use OS permissions and sandboxing to protect the hook, credentials and infrastructure. Extend coverage to file-editing and other agent tools.</p>
           </div>
         </div>
       </div>
