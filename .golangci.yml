@@ -1,0 +1,14 @@
+version: "2"
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+  settings:
+    errcheck:
+      exclude-functions:
+        # The only deferred Close is for a read-only input file.
+        - (*os.File).Close
