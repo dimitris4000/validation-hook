@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,3 +152,20 @@ func FuzzCheck(f *testing.F) {
 	p := testPolicy()
 	f.Fuzz(func(t *testing.T, cmd string) { p.Check(cmd, testCwd) })
 }
+
+func TestHookInputValidation(t *testing.T) {
+	for _, raw := range []string{`{}`, `null`, `{"cwd":"/tmp"}`, `{"command":null,"cwd":"/tmp"}`, `{"command":""}`, `{"command":"   "}`, `{"command":7}`, `{"command":"echo ok","cwd":"relative"}`, `{"command":"echo ok","cwd":null}`, `{"command":"echo ok"} {}`} {
+		if _, err := readHookInput(strings.NewReader(raw)); err == nil {
+			t.Errorf("accepted malformed input %s", raw)
+		}
+	}
+	if _, err := readHookInput(bytes.NewReader(make([]byte, maxHookInput+1))); err == nil {
+		t.Error("accepted oversized input")
+	}
+	for _, raw := range []string{`{"command":"echo ok","cwd":"/tmp","extra":true}`, `{"command":"echo ok"}`} {
+		if _, err := readHookInput(strings.NewReader(raw)); err != nil {
+			t.Errorf("rejected valid input: %v", err)
+		}
+	}
+}
+

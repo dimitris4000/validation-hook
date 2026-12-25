@@ -28,6 +28,43 @@ type HookOutput struct {
 	AgentMessage string `json:"agent_message,omitempty"`
 }
 
+const maxHookInput = 1 << 20
+
+// readHookInput validates the wire protocol independently of CLI/batch modes.
+// Unknown fields are allowed for compatibility with agent runners.
+func readHookInput(r io.Reader) (HookInput, error) {
+	var in HookInput
+	raw, err := io.ReadAll(io.LimitReader(r, maxHookInput+1))
+	if err != nil {
+		return in, err
+	}
+	if len(raw) > maxHookInput {
+		return in, fmt.Errorf("hook input exceeds %d bytes", maxHookInput)
+	}
+	var wire struct {
+		Command *string         `json:"command"`
+		Cwd     json.RawMessage `json:"cwd"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return in, err
+	}
+	if wire.Command == nil || strings.TrimSpace(*wire.Command) == "" || strings.ContainsRune(*wire.Command, 0) {
+		return in, fmt.Errorf("command must be a non-empty shell string without NUL bytes")
+	}
+	in.Command = *wire.Command
+	if wire.Cwd != nil {
+		var cwd *string
+		if err := json.Unmarshal(wire.Cwd, &cwd); err != nil {
+			return in, err
+		}
+		if cwd == nil || (*cwd != "" && !filepath.IsAbs(*cwd)) || strings.ContainsRune(*cwd, 0) {
+			return in, fmt.Errorf("cwd must be an absolute path or empty")
+		}
+		in.Cwd = *cwd
+	}
+	return in, nil
+}
+
 func main() {
 	// A bug in a rule must not turn into an allow.
 	defer func() {
@@ -73,10 +110,8 @@ func main() {
 
 	in := HookInput{Command: *cmd, Cwd: *cwd}
 	if *cmd == "" {
-		raw, err := io.ReadAll(os.Stdin)
-		if err == nil {
-			err = json.Unmarshal(raw, &in)
-		}
+		var err error
+		in, err = readHookInput(os.Stdin)
 		if err != nil {
 			respond(Finding{Level: Deny, Rule: "invalid-input", Reason: err.Error()})
 			return
