@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -1105,6 +1106,21 @@ func (e *evaluator) network(c *command) {
 			}
 		} else {
 			e.write(dst, "copies to")
+			recursive := short(a, 'r') || short(a, 'R') || short(a, 'a') || has(a, "--recursive", "--archive")
+			if recursive || c.name == "rsync" && slices.ContainsFunc(a, func(s string) bool { return strings.HasPrefix(s, "--del") }) {
+				e.protectMutation(dst, true)
+			}
+			for _, src := range srcs {
+				e.protectMutation(path.Join(dst, path.Base(src)), recursive)
+			}
+		}
+		if c.name == "rsync" && has(a, "--remove-source-files") {
+			for _, src := range srcs {
+				if !strings.Contains(src, ":") {
+					e.uncertainRelative(src)
+					e.protectMutation(src, true)
+				}
+			}
 		}
 		if c.name == "rsync" && slices.ContainsFunc(a, func(s string) bool { return strings.HasPrefix(s, "--del") || s == "--remove-source-files" }) {
 			e.ask("filesystem", "rsync deletes files")
@@ -1190,26 +1206,47 @@ func (e *evaluator) system(c *command) {
 		}
 	case oneOf(n, "cp mv ln install"):
 		dst := at(values(a, "-t", "--target-directory"), 0)
-		srcs := ops
-		if dst == "" && len(ops) > 1 {
-			dst, srcs = ops[len(ops)-1], ops[:len(ops)-1]
+		srcs := operands(a, "-t", "--target-directory", "-m", "--mode", "-o", "--owner", "-g", "--group", "-S", "--suffix")
+		if n == "install" && (short(a, 'd') || has(a, "--directory")) {
+			for _, dir := range srcs {
+				e.write(dir, "install creates or changes")
+				e.protectMutation(dir, true)
+			}
+			return
 		}
+		if dst == "" && len(srcs) > 1 {
+			dst, srcs = srcs[len(srcs)-1], srcs[:len(srcs)-1]
+		} else if n == "ln" && dst == "" && len(srcs) == 1 {
+			dst = "."
+		}
+		noTargetDir := short(a, 'T') || has(a, "--no-target-directory")
+		recursive := short(a, 'r') || short(a, 'R') || short(a, 'a') || has(a, "--recursive", "--archive")
 		e.write(dst, n+" writes to")
+		if recursive || n == "mv" && noTargetDir {
+			e.protectMutation(dst, true)
+		}
 		e.created(dst, false)
-		if slices.ContainsFunc(srcs, e.isSecretPath) {
+		secret := slices.ContainsFunc(srcs, e.isSecretPath)
+		if secret {
 			e.markSecret(dst)
 		}
-		if n == "mv" {
-			for _, s := range srcs {
-				e.uncertainRelative(s)
-				sp := e.abs(s)
-				if sp != "" && e.isSensitive(sp) || dst == "/dev/null" {
-					e.host("system-files", "moves "+s+" away")
+		for _, src := range srcs {
+			// Unless -T forces a file destination, a target may be a directory
+			// (including one created earlier in this command). Check the effective
+			// child name as well as the literal destination.
+			if dst != "" && src != "" && !noTargetDir {
+				child := path.Join(dst, path.Base(src))
+				e.protectMutation(child, n == "mv" || recursive)
+				if secret {
+					e.markSecret(child)
 				}
-				for _, own := range e.pol.protected {
-					if sp != "" && within(own, sp) {
-						e.deny("self-protection", "moves a file that belongs to this hook")
-					}
+			}
+			if n == "mv" {
+				e.uncertainRelative(src)
+				e.protectMutation(src, true)
+				sp := e.abs(src)
+				if sp != "" && e.isSensitive(sp) || dst == "/dev/null" {
+					e.host("system-files", "moves "+src+" away")
 				}
 			}
 		}
@@ -1231,6 +1268,7 @@ func (e *evaluator) system(c *command) {
 		if n == "unzip" || short(a, 'x') || has(a, "--extract", "--get") || strings.Contains(at(a, 0), "x") {
 			for _, d := range dirs {
 				e.write(d, "extracts into")
+				e.protectMutation(d, true)
 			}
 		}
 	case oneOf(n, "awk gawk mawk nawk"):
@@ -1357,6 +1395,7 @@ func (e *evaluator) permissions(c *command, ops []string) {
 	rec := short(c.args, 'R') || has(c.args, "--recursive")
 	for _, f := range files {
 		e.uncertainRelative(f)
+		e.protectMutation(f, true)
 		p := e.abs(f)
 		if p != "" && e.isSensitive(p) {
 			// Tightening your own key files is normal.
@@ -1366,11 +1405,6 @@ func (e *evaluator) permissions(c *command, ops []string) {
 			e.host("permissions", c.name+" changes "+f)
 		} else if rec && open {
 			e.ask("permissions", "opens or removes access recursively on "+f)
-		}
-		for _, own := range e.pol.protected {
-			if p != "" && within(own, p) {
-				e.deny("self-protection", "changes a file that belongs to this hook")
-			}
 		}
 	}
 }

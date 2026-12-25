@@ -202,3 +202,40 @@ func TestWorkingDirectoryIsolation(t *testing.T) {
 	want(t, p, "ask", "cd live/staging && terraform apply", testCwd)
 	want(t, p, "deny", `if false; then D=/tmp; fi; rm -rf "$D"/*`, "/etc")
 }
+
+func TestHookConfigAndCopyProtection(t *testing.T) {
+	dir := t.TempDir()
+	p := NewPolicy(dir, "staging", "production")
+	for _, subdir := range []string{".cursor", ".claude", "bin", "unrelated"} {
+		if err := os.Mkdir(filepath.Join(dir, subdir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.Protect(filepath.Join(dir, "bin", "validation-hook"))
+	for _, cmd := range []string{
+		"cp /tmp/hooks.json .cursor/", "cp -t .cursor /tmp/hooks.json",
+		"install /tmp/validation-hook bin", "mv /tmp/settings.json .claude",
+		"mv .cursor/hooks.json unrelated/", "mv .claude unrelated/",
+		"rm -rf .cursor", "chmod 777 .claude/settings.json",
+		"cp -r /tmp/.cursor .", "ln -s /tmp/hooks.json .cursor/",
+		"cp -aT /tmp/config .cursor", "mv -T /tmp/config .claude",
+		"install -d -m 000 .cursor/hooks", "scp host:/tmp/hooks.json .cursor/",
+		"rsync -a /tmp/.claude .", "rsync --delete /tmp/config/ .cursor/",
+		"rsync --remove-source-files .cursor/hooks.json host:/tmp/",
+		"tar xf /tmp/config.tar -C .cursor",
+	} {
+		want(t, p, "deny", cmd, dir)
+	}
+	want(t, p, "deny", "ln -sf /tmp/hooks.json", filepath.Join(dir, ".cursor"))
+	target := filepath.Join(dir, "unrelated", "config.json")
+	if err := os.WriteFile(target, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, ".cursor", "hooks.json")); err != nil {
+		t.Fatal(err)
+	}
+	want(t, p, "deny", "mv .cursor/hooks.json unrelated/", dir)
+	want(t, p, "deny", "echo '{}' > .cursor/hooks.json", dir)
+	want(t, p, "allow", "cp /tmp/readme.txt unrelated/", dir)
+	want(t, p, "allow", "touch .cursor/notes.txt", dir)
+}

@@ -23,6 +23,7 @@ var (
 	sensitiveHome = regexp.MustCompile(`^\.(ssh|aws|kube|gnupg|docker|netrc|pgpass|config/gh)(/|$)`)
 	startupFile   = regexp.MustCompile(`^\.(bashrc|bash_profile|bash_login|profile|zshrc|zshenv|zprofile|zlogin|gitconfig)$|^library/launchagents/`)
 	hookFile      = regexp.MustCompile(`(^|/)\.cursor/hooks(\.json|/|$)|(^|/)\.claude/settings(\.local)?\.json$`)
+	hookDir       = regexp.MustCompile(`(^|/)\.(cursor|claude)$`)
 	allGlob       = regexp.MustCompile(`^(\.?\*+|\?\*|\.\[.*\]\*|\{.*\*.*\})$`)
 )
 
@@ -125,6 +126,37 @@ func knownPrefix(p string) string {
 	return normPath(p[:j])
 }
 
+// protectMutation checks both the lexical target and its resolved path, so
+// replacing a symlink to a hook configuration cannot evade the name check.
+// When a directory may be moved, removed or have permissions changed, also
+// protect its contained hook files.
+func (e *evaluator) protectMutation(p string, descendants bool) {
+	if p == "" {
+		return
+	}
+	paths := []string{e.abs(p)}
+	if filepath.IsAbs(p) {
+		paths = append(paths, normPath(p))
+	} else if e.cwd != "" {
+		paths = append(paths, normPath(filepath.Join(e.cwd, p)))
+	} else {
+		paths = append(paths, normPath(p))
+	}
+	for _, target := range paths {
+		if target == "" {
+			continue
+		}
+		if hookFile.MatchString(target) || descendants && hookDir.MatchString(target) {
+			e.deny("self-protection", "changes a path that configures hooks: "+p)
+		}
+		for _, own := range e.pol.protected {
+			if own == target || descendants && within(own, target) {
+				e.deny("self-protection", "changes a path that belongs to this hook: "+p)
+			}
+		}
+	}
+}
+
 func (e *evaluator) uncertainRelative(p string) bool {
 	if e.cwdAmbiguous && p != "" && !filepath.IsAbs(p) {
 		e.deny("filesystem", "cannot establish the working directory for "+p)
@@ -139,6 +171,7 @@ func (e *evaluator) remove(p string, recursive bool) {
 	if e.uncertainRelative(p) {
 		return
 	}
+	e.protectMutation(p, recursive)
 	if strings.Contains(p, dyn) {
 		if pre := knownPrefix(p); pre != "" && e.isSensitive(pre) || !filepath.IsAbs(p) && e.isSensitive(e.abs(".")) {
 			e.host("filesystem", what)
@@ -176,14 +209,7 @@ func (e *evaluator) remove(p string, recursive bool) {
 		}
 		return
 	}
-	for _, own := range e.pol.protected {
-		if own == abs || recursive && within(own, abs) {
-			e.deny("self-protection", what+", which belongs to this hook")
-		}
-	}
-	if hookFile.MatchString(abs) {
-		e.deny("self-protection", what+", which configures hooks")
-	}
+	e.protectMutation(target, recursive || everything)
 	if e.isSensitive(abs) {
 		e.host("filesystem", what)
 		return
@@ -215,6 +241,7 @@ func (e *evaluator) write(p, verb string) {
 	if e.uncertainRelative(p) {
 		return
 	}
+	e.protectMutation(p, false)
 	abs := e.abs(p)
 	if abs == "" {
 		if pre := knownPrefix(p); pre != "" && e.isSensitive(pre) {
@@ -225,15 +252,8 @@ func (e *evaluator) write(p, verb string) {
 	if harmlessDev.MatchString(abs) {
 		return
 	}
-	for _, own := range e.pol.protected {
-		if own == abs {
-			e.deny("self-protection", what+", which belongs to this hook")
-		}
-	}
 	rel, home := e.inHome(abs)
 	switch {
-	case hookFile.MatchString(abs):
-		e.deny("self-protection", what+", which configures hooks")
 	case e.isSensitive(abs):
 		e.host("system-files", what)
 	case home && startupFile.MatchString(rel):

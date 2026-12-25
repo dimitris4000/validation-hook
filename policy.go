@@ -36,10 +36,10 @@ type Policy struct {
 	home       string
 	homeExists bool
 	staging    map[string]bool
-	prod      map[string]bool
-	raw       map[string]bool // whitespace-normalized blocked commands
-	argv      map[string]bool // resolved argv of blocked simple commands
-	protected []string        // the hook's own files
+	prod       map[string]bool
+	raw        map[string]bool // whitespace-normalized blocked commands
+	argv       map[string]bool // resolved argv of blocked simple commands
+	protected  []string        // the hook's own files
 }
 
 // NewPolicy builds a policy with an empty blocklist.
@@ -65,7 +65,7 @@ func NewPolicy(home, staging, prod string) *Policy {
 // Protect denies changes to one of the hook's own files.
 func (p *Policy) Protect(path string) {
 	if abs, err := filepath.Abs(path); err == nil {
-		p.protected = append(p.protected, normPath(resolveSymlinks(abs)))
+		p.protected = append(p.protected, normPath(abs), normPath(resolveSymlinks(abs)))
 	}
 }
 
