@@ -1,4 +1,4 @@
-module validation-hook
+module github.com/dimitris4000/validation-hook
 
 go 1.27.3
 
