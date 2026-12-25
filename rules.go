@@ -972,7 +972,7 @@ func (e *evaluator) push(a, ops []string) {
 		if !both {
 			dst = src
 		}
-		if !force && !del && !plus && !(both && src == "") {
+		if !force && !del && !plus && (!both || src != "") {
 			continue
 		}
 		dst = strings.TrimPrefix(dst, "refs/heads/")
@@ -991,9 +991,10 @@ func (e *evaluator) github(c *command) {
 	case ops == nil:
 	case ops[0] == "api":
 		m := strings.ToUpper(at(values(c.args, "-X", "--method"), 0))
-		if m == "DELETE" {
+		switch m {
+		case "DELETE":
 			e.deny("github", "deletes a GitHub resource")
-		} else if m == "PUT" || m == "PATCH" {
+		case "PUT", "PATCH":
 			e.ask("github", "changes a GitHub resource")
 		}
 	case key == "repo delete" || key == "repo archive":
@@ -1071,9 +1072,10 @@ func (e *evaluator) network(c *command) {
 				urls = append(urls, x)
 			}
 		}
-		if method == "DELETE" {
+		switch method {
+		case "DELETE":
 			e.environment(c, "http", "sends an HTTP DELETE", nil, nil, urls...)
-		} else if method == "PUT" || method == "PATCH" {
+		case "PUT", "PATCH":
 			e.ask("http", "sends an HTTP "+method)
 		}
 		outs := values(a, "-o", "--output")
