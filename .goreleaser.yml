@@ -1,0 +1,39 @@
+version: 2
+project_name: validation-hook
+before:
+  hooks:
+    - go mod download
+    - bash scripts/collect-licenses.sh
+builds:
+  - id: validation-hook
+    binary: validation-hook
+    main: .
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+      - -mod=readonly
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+archives:
+  - ids: [validation-hook]
+    formats: [tar.gz]
+    files:
+      - LICENSE
+      - README.md
+      - SECURITY.md
+      - RELEASING.md
+      - dangerous_commands.txt
+      - dangerous_commands.tsv
+      - third_party_licenses/*
+checksum:
+  name_template: checksums.txt
+release:
+  prerelease: auto
+  draft: true
+changelog:
+  use: git

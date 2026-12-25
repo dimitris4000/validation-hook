@@ -3,3 +3,7 @@
 *.exe
 *.test
 *.out
+
+# GoReleaser output and generated dependency notices
+/dist/
+/third_party_licenses/
