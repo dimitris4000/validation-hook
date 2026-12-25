@@ -129,6 +129,23 @@ func TestBlockDynamic(t *testing.T) {
 	want(t, p, "deny", `"$CMD" get pods`, testCwd)
 }
 
+// The dynamic flag escalates explicit dynamic findings, not unmatched
+// executable names, opaque interpreter invocations, or ordinary approvals.
+func TestBlockDynamicBoundary(t *testing.T) {
+	p := testPolicy()
+	p.BlockDynamic = true
+	for _, cmd := range []string{
+		"example-helper --version",
+		"python3 example_script.py",
+		"python3 -m example_module",
+		`touch "$DESTINATION"`,
+	} {
+		want(t, p, "allow", cmd, testCwd)
+	}
+	want(t, p, "ask", "kubectl --context staging delete pod example", testCwd)
+	want(t, p, "deny", `eval "$RUNTIME_COMMAND"`, testCwd)
+}
+
 // With the shipped blocklist loaded, nothing in it may be allowed.
 func TestCorpus(t *testing.T) {
 	p := testPolicy()

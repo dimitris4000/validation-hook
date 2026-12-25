@@ -31,16 +31,16 @@ Always run `go test -v ./...` and rebuild `./validation-hook` after any `.go` ch
 
 ## Non-Negotiable Invariants
 
-1. **Fail-Closed Always**: Panics, syntax parse errors, missing/empty blocklists, invalid JSON, and recursion depth > `maxDepth` (8) must return `Deny`. Never silently fall through to `Allow` on error.
+1. **Fail-Closed on Analysis Errors**: Recoverable panics, syntax parse errors, missing/empty blocklists, invalid JSON or missing/blank command, and recursion depth > `maxDepth` (8) must return `Deny`. Never silently fall through to `Allow` on error. Unmodeled commands can still be allowed; `--block-dynamic` only escalates explicit dynamic findings.
 2. **Flag Parsing Discipline**: Never match CLI flags only by exact equality (`slices.Contains(flags, a)`) when a tool accepts attached short flags (`-c'...'`, `-ckey=val`) or `flag=value`. Use `values()`, `has()`, `short()`, and `operands()`, and guard `--dry-run=false` / `--dry-run=none`.
 3. **Subshell & Branching Isolation**:
    - `*syntax.Subshell` must evaluate on `e.sub()` so `cd` and variable assignments do not leak to the parent.
-   - Sequential assignments (`P=/tmp; P=/etc`) overwrite `into[name]`; only branching clauses (`IfClause`, `CaseClause`, `ForClause`, `WhileClause` with `e.branching = true`) collapse conflicting values to `dyn`.
+   - Sequential assignments overwrite the previous value. Merge conditional alternatives conservatively, isolate pipelines/background jobs and substitutions, and never assume an unchecked directory change succeeded. Deny recognized relative mutations when cwd becomes ambiguous.
 4. **Multi-Step Taint Propagation**: Credential taint (`secret`) and network download taint (`fetched`) must propagate across pipes (`input`), variables (`secretVars` checked in `ParamExp`), and files (`secretFiles` / `written` via redirects, `cp`, `mv`, `tee`).
-5. **Environment Classification**: Production named anywhere -> `Deny`. Unknown environment -> `Deny`. Only true target selectors (never arbitrary `-var foo=staging` or `user@` in `ssh`) may downgrade to `Ask` (`staging`). A staging command in a compound line must never downgrade a separate blocklisted command (`listedNonStaging`).
+5. **Environment Classification**: For modeled environment-sensitive mutations, production named anywhere -> `Deny`. Unknown environment -> `Deny`. Only true target selectors (never arbitrary `-var foo=staging` or `user@` in `ssh`) may downgrade to `Ask` (`staging`). A staging command in a compound line must never downgrade a separate blocklisted command (`listedNonStaging`). Names are heuristic selectors, not authenticated target identities.
 6. **Self-Protection & Symlinks**:
    - `mv`, `chmod`, `chown`, and recursive `rm` must check `within(own, p)` (not just `own == p`) against `e.pol.protected`.
-   - Protect `.cursor/hooks*` and `.claude/settings*.json` via `hookFile`.
+   - Protect `.cursor/hooks*` and `.claude/settings*.json` via `protectMutation`, including effective directory-copy destinations and known configuration parent directories. The OS must independently protect all hook files.
    - `resolveSymlinks` resolves existing paths and existing parent directories only, and skips non-existent `e.pol.home` (prevents macOS `/home` autofs stalls in tests and runtime).
 7. **Brace-Bomb Guard**: Keep the brace/range expansion guard in `fields()` operating on the rendered AST string (`b.String()`), never gated on `w.Lit() != ""`.
 

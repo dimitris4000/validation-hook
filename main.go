@@ -76,7 +76,7 @@ func main() {
 	blocklist := flag.String("blocklist", os.Getenv("BLOCKLIST_FILE"), "blocked commands file, .txt or .tsv (default $BLOCKLIST_FILE)")
 	staging := flag.String("staging-names", "staging,stage,stg", "comma-separated name parts that identify staging")
 	prod := flag.String("prod-names", "production,prod,prd", "comma-separated name parts that identify production")
-	blockDynamic := flag.Bool("block-dynamic", false, "deny, instead of ask, when code cannot be resolved statically")
+	blockDynamic := flag.Bool("block-dynamic", false, "deny explicit dynamic-analysis findings rather than ask (not default-deny)")
 	cmd := flag.String("cmd", "", "check this command instead of reading hook JSON from stdin")
 	cwd := flag.String("cwd", "", "working directory to assume with --cmd or --check-file")
 	checkFile := flag.String("check-file", "", "check every command in a file and print statistics")
