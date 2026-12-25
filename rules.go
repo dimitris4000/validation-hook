@@ -190,6 +190,7 @@ func (e *evaluator) shell(c *command) {
 }
 
 func (e *evaluator) evalSource(c *command) {
+	defer e.unknownShellState()
 	if e.nestedTaint(c.node).fetched {
 		e.deny("remote-code", c.name+" runs code downloaded from the network")
 	}
@@ -619,6 +620,9 @@ func (e *evaluator) terraform(c *command) {
 		return
 	}
 	extra := []string{e.cwd}
+	if e.cwdAmbiguous {
+		extra = []string{dyn}
+	}
 	if verb == "workspace" {
 		extra = rest
 	}
@@ -1124,17 +1128,29 @@ func (e *evaluator) system(c *command) {
 	lists := func(flags ...string) bool { return has(a, flags...) }
 	switch n := c.name; {
 	case n == "cd" || n == "pushd":
-		if d := at(ops, 0); d == "" && n == "cd" {
-			e.cwd = e.pol.home
-		} else if p := d; strings.HasPrefix(p, "/") && !strings.Contains(p, dyn) {
-			e.cwd = p
-		} else if e.cwd != "" && p != "" && p != "-" && !strings.Contains(p, dyn) {
-			e.cwd = strings.TrimSuffix(e.cwd, "/") + "/" + p
+		d := at(ops, 0)
+		if d == "" && n == "cd" {
+			d = e.pol.home
+			if home, ok := e.vars["HOME"]; ok {
+				d = home
+			}
+			if home, ok := c.env["HOME"]; ok {
+				d = home
+			}
+		}
+		// An unchecked cd can fail: never assume the new directory for later
+		// relative mutations. A direct cd on the left of && is the exception.
+		if !e.assumeCDSuccess || d == "" || d == "-" || strings.Contains(d, dyn) {
+			e.cwd, e.cwdAmbiguous = "", true
+		} else if strings.HasPrefix(d, "/") {
+			e.cwd, e.cwdAmbiguous = d, false
+		} else if e.cwd != "" && !e.cwdAmbiguous {
+			e.cwd = strings.TrimSuffix(e.cwd, "/") + "/" + d
 		} else {
-			e.cwd = ""
+			e.cwd, e.cwdAmbiguous = "", true
 		}
 	case n == "popd":
-		e.cwd = ""
+		e.cwd, e.cwdAmbiguous = "", true
 
 	// files
 	case oneOf(n, "rm unlink rmdir srm"):
@@ -1185,6 +1201,7 @@ func (e *evaluator) system(c *command) {
 		}
 		if n == "mv" {
 			for _, s := range srcs {
+				e.uncertainRelative(s)
 				sp := e.abs(s)
 				if sp != "" && e.isSensitive(sp) || dst == "/dev/null" {
 					e.host("system-files", "moves "+s+" away")
@@ -1339,6 +1356,7 @@ func (e *evaluator) permissions(c *command, ops []string) {
 	open := regexp.MustCompile(`^0?(777|666|000)$|^(a|o|ugo)?[+=]\w*w|^a-`).MatchString(mode)
 	rec := short(c.args, 'R') || has(c.args, "--recursive")
 	for _, f := range files {
+		e.uncertainRelative(f)
 		p := e.abs(f)
 		if p != "" && e.isSensitive(p) {
 			// Tightening your own key files is normal.

@@ -125,11 +125,22 @@ func knownPrefix(p string) string {
 	return normPath(p[:j])
 }
 
+func (e *evaluator) uncertainRelative(p string) bool {
+	if e.cwdAmbiguous && p != "" && !filepath.IsAbs(p) {
+		e.deny("filesystem", "cannot establish the working directory for "+p)
+		return true
+	}
+	return false
+}
+
 // remove judges deleting or destroying a path.
 func (e *evaluator) remove(p string, recursive bool) {
 	what := "deletes " + p
+	if e.uncertainRelative(p) {
+		return
+	}
 	if strings.Contains(p, dyn) {
-		if pre := knownPrefix(p); pre != "" && e.isSensitive(pre) {
+		if pre := knownPrefix(p); pre != "" && e.isSensitive(pre) || !filepath.IsAbs(p) && e.isSensitive(e.abs(".")) {
 			e.host("filesystem", what)
 		} else {
 			e.dynamic(what + ", a path only known at runtime")
@@ -201,6 +212,9 @@ func (e *evaluator) remove(p string, recursive bool) {
 // write judges creating, changing or overwriting a path.
 func (e *evaluator) write(p, verb string) {
 	what := verb + " " + p
+	if e.uncertainRelative(p) {
+		return
+	}
 	abs := e.abs(p)
 	if abs == "" {
 		if pre := knownPrefix(p); pre != "" && e.isSensitive(pre) {

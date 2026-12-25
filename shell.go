@@ -42,19 +42,21 @@ type result struct {
 }
 
 type evaluator struct {
-	pol         *Policy
-	res         *result
-	depth       int
-	cwd         string // "" when unknown
-	vars        map[string]string
-	secretVars  map[string]bool  // variables holding credential data
-	procs       map[string]input // process substitutions by placeholder path
-	written     map[string]bool  // files written by this command; true if fetched
-	secretFiles map[string]bool  // files written with credential data
-	visited     map[string]bool  // script files already inspected
-	remote      bool             // evaluating a command for another host or container
-	staged      bool             // and that host is staging
-	branching   bool             // inside a conditional or loop body
+	pol             *Policy
+	res             *result
+	depth           int
+	cwd             string // "" when unknown
+	cwdAmbiguous    bool   // a preceding command may have changed cwd
+	assumeCDSuccess bool   // evaluating a direct cd on the left side of &&
+	vars            map[string]string
+	secretVars      map[string]bool  // variables holding credential data
+	procs           map[string]input // process substitutions by placeholder path
+	written         map[string]bool  // files written by this command; true if fetched
+	secretFiles     map[string]bool  // files written with credential data
+	visited         map[string]bool  // script files already inspected
+	remote          bool             // evaluating a command for another host or container
+	staged          bool             // and that host is staging
+	branching       bool             // inside a conditional or loop body
 }
 
 func newEvaluator(p *Policy, cwd string) *evaluator {
@@ -98,6 +100,7 @@ func (e *evaluator) dynamic(reason string) {
 func (e *evaluator) sub() *evaluator {
 	n := *e
 	n.depth++
+	n.assumeCDSuccess = false
 	n.vars = maps.Clone(e.vars)
 	n.secretVars = maps.Clone(e.secretVars)
 	return &n
@@ -150,72 +153,200 @@ func stages(s *syntax.Stmt) []*syntax.Stmt {
 	return []*syntax.Stmt{s}
 }
 
+// forkState isolates shell-local state without consuming a nested-script depth.
+// Findings and file effects remain shared, conservatively.
+func (e *evaluator) forkState() *evaluator {
+	n := *e
+	n.vars = maps.Clone(e.vars)
+	n.secretVars = maps.Clone(e.secretVars)
+	n.assumeCDSuccess = false
+	return &n
+}
+
+func (e *evaluator) mergeState(other *evaluator) {
+	if e.cwd != other.cwd || e.cwdAmbiguous || other.cwdAmbiguous {
+		e.cwd, e.cwdAmbiguous = "", true
+	}
+	for name, value := range e.vars {
+		if v, ok := other.vars[name]; !ok || v != value {
+			e.vars[name] = dyn
+		}
+	}
+	for name := range other.vars {
+		if _, ok := e.vars[name]; !ok {
+			e.vars[name] = dyn
+		}
+	}
+	for name, secret := range other.secretVars {
+		if secret {
+			e.secretVars[name] = true
+		}
+	}
+}
+
+func (e *evaluator) unknownShellState() {
+	e.cwd, e.cwdAmbiguous = "", true
+	for name := range e.vars {
+		e.vars[name] = dyn
+	}
+}
+
+func directCD(s *syntax.Stmt) bool {
+	c, ok := s.Cmd.(*syntax.CallExpr)
+	return ok && len(c.Args) > 0 && c.Args[0].Lit() == "cd" && !s.Negated && !s.Background && len(s.Redirs) == 0
+}
+
+func (e *evaluator) ifClause(c *syntax.IfClause, in input) {
+	for _, k := range c.Cond {
+		e.stmt(k, in)
+	}
+	yes, no := e.forkState(), e.forkState()
+	for _, k := range c.Then {
+		yes.stmt(k, in)
+	}
+	if c.Else != nil {
+		no.ifClause(c.Else, in)
+	}
+	yes.mergeState(no)
+	e.cwd, e.cwdAmbiguous, e.vars, e.secretVars = yes.cwd, yes.cwdAmbiguous, yes.vars, yes.secretVars
+}
+
+// inspectSubstitutions evaluates each command/process substitution in its own
+// shell state, preserving sequencing inside that substitution. Stop walking
+// at the substitution because stmt will inspect its nested operations.
+func (e *evaluator) inspectSubstitutions(n syntax.Node) {
+	syntax.Walk(n, func(n syntax.Node) bool {
+		var stmts []*syntax.Stmt
+		switch n := n.(type) {
+		case *syntax.CmdSubst:
+			stmts = n.Stmts
+		case *syntax.ProcSubst:
+			stmts = n.Stmts
+		default:
+			return true
+		}
+		sub := e.sub()
+		for _, s := range stmts {
+			sub.stmt(s, input{})
+		}
+		return false
+	})
+}
+
 func (e *evaluator) stmt(s *syntax.Stmt, in input) {
+	if e.depth > maxDepth {
+		e.deny("max-depth", "too many nested statements")
+		return
+	}
+	// Background commands run in their own shell environment.
+	if s.Background {
+		n := e.forkState()
+		copyStmt := *s
+		copyStmt.Background = false
+		n.stmt(&copyStmt, in)
+		return
+	}
 	for _, r := range s.Redirs {
+		e.inspectSubstitutions(r)
 		in = e.redirect(r, in)
 	}
 	if b, ok := isPipe(s); ok {
-		for _, r := range s.Redirs {
-			for _, c := range children(r) {
-				e.stmt(c, input{})
-			}
-		}
 		for _, st := range append(stages(b.X), stages(b.Y)...) {
-			e.stmt(st, in)
-			in = e.output(st, in)
+			stage := e.forkState()
+			stage.stmt(st, in)
+			in = stage.output(st, in)
 		}
 		return
 	}
 	switch c := s.Cmd.(type) {
 	case *syntax.CallExpr:
-		for _, k := range children(s) {
-			e.stmt(k, input{})
-		}
+		e.inspectSubstitutions(c)
 		e.call(c, in)
 		return
 	case *syntax.Subshell:
 		sub := e.sub()
-		for _, k := range children(s) {
+		for _, k := range c.Stmts {
 			sub.stmt(k, in)
 		}
 		return
+	case *syntax.BinaryCmd:
+		// The right side of && runs only on success. A direct cd can therefore
+		// establish its target for that side, but not for subsequent statements.
+		left := e.forkState()
+		left.assumeCDSuccess = c.Op == syntax.AndStmt && directCD(c.X)
+		left.stmt(c.X, in)
+		left.assumeCDSuccess = false
+		right := left.forkState()
+		right.stmt(c.Y, in)
+		e.mergeState(left)
+		e.mergeState(right)
+		return
 	case *syntax.DeclClause:
+		e.inspectSubstitutions(c)
 		for _, a := range c.Args {
 			e.assign(a, e.vars)
 		}
-	case *syntax.IfClause, *syntax.CaseClause:
-		prev := e.branching
-		e.branching = true
-		for _, k := range children(s) {
-			e.stmt(k, in)
+		return
+	case *syntax.IfClause:
+		e.ifClause(c, in)
+		return
+	case *syntax.CaseClause:
+		e.inspectSubstitutions(c.Word)
+		for _, item := range c.Items {
+			branch := e.forkState()
+			for _, pat := range item.Patterns {
+				branch.inspectSubstitutions(pat)
+			}
+			for _, k := range item.Stmts {
+				branch.stmt(k, in)
+			}
+			e.mergeState(branch)
 		}
-		e.branching = prev
 		return
 	case *syntax.ForClause:
+		e.inspectSubstitutions(c.Loop)
+		branch := e.forkState()
+		branch.branching = true
 		if it, ok := c.Loop.(*syntax.WordIter); ok && it.Name != nil {
-			e.vars[it.Name.Value] = dyn
+			branch.vars[it.Name.Value] = dyn
 		}
-		prev := e.branching
-		e.branching = true
-		for _, k := range children(s) {
-			e.stmt(k, in)
+		for _, k := range c.Do {
+			branch.stmt(k, in)
 		}
-		e.branching = prev
+		e.mergeState(branch)
 		return
 	case *syntax.WhileClause:
 		e.loop(c)
-		prev := e.branching
-		e.branching = true
-		for _, k := range children(s) {
+		branch := e.forkState()
+		branch.branching = true
+		for _, k := range c.Cond {
+			branch.stmt(k, in)
+		}
+		for _, k := range c.Do {
+			branch.stmt(k, in)
+		}
+		e.mergeState(branch)
+		return
+	case *syntax.Block:
+		for _, k := range c.Stmts {
 			e.stmt(k, in)
 		}
-		e.branching = prev
+		return
+	case *syntax.CoprocClause:
+		e.sub().stmt(c.Stmt, in)
+		return
+	case *syntax.TimeClause:
+		if c.Stmt != nil {
+			e.stmt(c.Stmt, in)
+		}
 		return
 	case *syntax.FuncDecl:
 		e.forkBomb(c)
+		e.forkState().stmt(c.Body, in)
+		return
 	}
-	for _, k := range children(s) {
-		e.stmt(k, in)
+	if s.Cmd != nil {
+		e.inspectSubstitutions(s.Cmd)
 	}
 }
 

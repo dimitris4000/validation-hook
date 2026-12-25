@@ -169,3 +169,36 @@ func TestHookInputValidation(t *testing.T) {
 	}
 }
 
+func TestWorkingDirectoryIsolation(t *testing.T) {
+	p := testPolicy()
+	for _, cmd := range []string{
+		"if false; then cd /tmp; fi; rm -rf *",
+		"echo $(cd /tmp); rm -rf *",
+		"cd /tmp | cat; rm -rf *",
+		"cd /tmp & rm -rf *",
+		"coproc cd /tmp; rm -rf *",
+		"cd /nonexistent; rm -rf *",
+		"false && cd /tmp; rm -rf *",
+		"true || cd /tmp; rm -rf *",
+		"f() { cd /tmp; }; rm -rf *",
+		"eval 'cd /tmp'; rm -rf *",
+		"source unknown.sh; rm -rf *",
+	} {
+		want(t, p, "deny", cmd, "/etc")
+	}
+	want(t, p, "deny", `echo "$(X=rm; $X -rf /etc)"`, testCwd)
+	want(t, p, "deny", `cat <(X=rm; $X -rf /etc)`, testCwd)
+	want(t, p, "deny", `echo "$(cd /etc; rm -rf *)"`, testCwd)
+	want(t, p, "deny", `HOME=/etc; cd && rm -rf *`, testCwd)
+	want(t, p, "deny", `HOME=/etc cd && rm -rf *`, testCwd)
+	want(t, p, "deny", `case "$(rm -rf /etc)" in *) echo ok;; esac`, testCwd)
+	want(t, p, "deny", `for x in "$(rm -rf /etc)"; do echo "$x"; done`, testCwd)
+	want(t, p, "allow", `X=echo; echo "$(X=rm; echo ok)"; $X hello`, testCwd)
+	want(t, p, "deny", "cd /etc && rm -rf *", testCwd)
+	want(t, p, "allow", "cd /tmp && touch harmless.txt", testCwd)
+	want(t, p, "allow", "echo $(cd /etc); touch harmless.txt", testCwd)
+	want(t, p, "allow", "cd /tmp | cat; touch harmless.txt", testCwd)
+	want(t, p, "deny", "if false; then cd live/staging; fi; terraform apply", testCwd)
+	want(t, p, "ask", "cd live/staging && terraform apply", testCwd)
+	want(t, p, "deny", `if false; then D=/tmp; fi; rm -rf "$D"/*`, "/etc")
+}
