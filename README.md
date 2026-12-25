@@ -24,7 +24,7 @@ An experimental, deterministic `beforeShellExecution` command security guardrail
 
 ### Build & Test
 
-Go 1.27.3 or later (see [go.mod](go.mod)) is required to build the hook. The examples use Bash-compatible syntax. The intended targets are Linux and macOS (amd64/arm64); GitHub Actions tests Linux and macOS and builds all four release variants. Runner integration beyond the documented JSON contract must be verified by the operator. A release archive contains the compiled binary and corpus; verify its checksum before installation.
+Go 1.27.5 or later (see [go.mod](go.mod)) is required to build the hook. The examples use Bash-compatible syntax. The intended targets are Linux and macOS (amd64/arm64); GitHub Actions tests Linux and macOS and builds all four release variants. Runner integration beyond the documented JSON contract must be verified by the operator. A release archive contains the compiled binary and corpus; verify its checksum before installation.
 
 **Never execute the commands in the supplied dangerous-command corpus.** They are static analysis inputs, not executable examples.
 
